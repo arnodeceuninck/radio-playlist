@@ -7,6 +7,7 @@ import hmac
 import logging
 import os
 from difflib import SequenceMatcher
+from threading import Lock, Thread
 
 from dotenv import load_dotenv
 from flask import Flask, abort, jsonify, request
@@ -22,7 +23,6 @@ from radios import parse_radios_from_env
 from web.spotify import SpotifyClient, SpotifyUnavailable, UnknownTrack, parse_track_id
 
 RECENT_PLAYS = 120
-MAX_NAMES_PER_REQUEST = 20
 SUSPICIOUS_BELOW = 0.6
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -147,15 +147,9 @@ def plays():
     )
     ids = {i for play in recent for i in (play.spotify_id, play.song.spotify_id) if i} | (in_playlist or set())
     known = {track.id: track for track in db.query(SpotifyTrack).filter(SpotifyTrack.id.in_(ids))}
-    # Tracks that were matched before their names were kept. Only happens once per track,
-    # and a few at a time so that the page stays quick.
+    # Tracks that were matched before their names were kept. Only happens once per track.
     missing = [i for i in dict.fromkeys(i for play in recent for i in (play.spotify_id, play.song.spotify_id)) if i and i not in known]
-    if missing:
-        db.commit() # don't keep a transaction open while waiting
-        for track in spotify.embed_infos(missing[:MAX_NAMES_PER_REQUEST]):
-            save_track(track, db)
-        db.commit()
-        known = {track.id: track for track in db.query(SpotifyTrack).filter(SpotifyTrack.id.in_(ids))}
+    loading_names = load_names(missing) if missing else False
 
     rows = []
     for play in recent:
@@ -174,8 +168,41 @@ def plays():
     return jsonify(
         plays=rows,
         warning=warning,
+        loading_names=loading_names,
         playlist_url=f'https://open.spotify.com/playlist/{playlist_id}' if playlist_id else None,
     )
+
+
+names_lock = Lock()
+names_failed = set()
+
+
+def load_names(track_ids):
+    """Look up names in the background, since it can take a while. Returns whether there's more to come."""
+    track_ids = [i for i in track_ids if i not in names_failed]
+    if not track_ids:
+        return False
+    if names_lock.acquire(blocking=False):
+        Thread(target=_load_names, args=(track_ids,), daemon=True).start()
+    return True
+
+
+def _load_names(track_ids):
+    try:
+        for track_id in track_ids:
+            try:
+                track = spotify.embed_info(track_id)
+            except (SpotifyUnavailable, UnknownTrack):
+                names_failed.add(track_id) # until the next restart
+                continue
+            if db.get(SpotifyTrack, track_id) is None:
+                save_track(track, db)
+            db.commit()
+    except Exception:
+        logging.exception("Looking up names failed")
+    finally:
+        db.remove()
+        names_lock.release()
 
 
 def change_match(song, new_id):

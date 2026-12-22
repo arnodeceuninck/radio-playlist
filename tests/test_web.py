@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -106,6 +107,19 @@ def test_shows_heard_and_picked(client):
     assert (row['track']['name'], row['track']['artist']) == ('Viva La Vida', 'Julien Cohen')
     assert [p['suspicious'] for p in data['plays']] == [True, False, True, False]
     assert all(p['in_playlist'] for p in data['plays'])
+
+
+def test_loads_missing_names_in_background(client, api):
+    api.limited = True
+    session.query(web.SpotifyTrack).delete()
+    session.commit()
+    assert plays(client)['loading_names']
+    for _ in range(50):
+        data = plays(client)
+        if not data['loading_names']:
+            break
+        time.sleep(0.05)
+    assert [p['track']['name'] for p in data['plays'][:2]] == ['Viva La Vida', 'Animal']
 
 
 def test_replace(client, api):

@@ -6,7 +6,6 @@ and nothing is retried: when Spotify says to wait, we wait.
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
 import requests
@@ -33,6 +32,7 @@ def parse_track_id(text):
 class SpotifyClient:
     def __init__(self):
         self._api = None
+        self._web = requests.Session()
         self._lock = Lock()
         self._blocked_until = 0
         self._playlists = {}
@@ -88,11 +88,10 @@ class SpotifyClient:
         except SpotifyUnavailable:
             return self.embed_info(track_id)
 
-    @staticmethod
-    def embed_info(track_id):
+    def embed_info(self, track_id):
         """Title and cover from Spotify's public oEmbed service, which needs no login."""
         try:
-            response = requests.get(
+            response = self._web.get(
                 'https://open.spotify.com/oembed',
                 params={'url': f'https://open.spotify.com/track/{track_id}'},
                 timeout=10,
@@ -105,16 +104,6 @@ class SpotifyClient:
             raise SpotifyUnavailable("Couldn't reach Spotify to check that link.") from e
         image = data.get('thumbnail_url')
         return {'id': track_id, 'name': data['title'], 'artists': [], 'album': {'images': [{'url': image}] if image else []}}
-
-    def embed_infos(self, track_ids):
-        """Same for a few tracks at once, without the ones that fail."""
-        def get(track_id):
-            try:
-                return self.embed_info(track_id)
-            except (SpotifyUnavailable, UnknownTrack):
-                return None
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            return [track for track in executor.map(get, track_ids) if track]
 
     def replace_track(self, playlist_id, old_id, new_id):
         """Swap a track in the playlist, keeping its place. Returns how many were swapped."""

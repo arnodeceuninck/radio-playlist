@@ -157,6 +157,7 @@ async function load(fresh) {
     $('warning').textContent = data.warning ? `${data.warning} Showing recently played songs, which may differ from the playlist.` : ''; $('warning').hidden = !data.warning;
     $('open').hidden = !data.playlist_url; $('open').href = data.playlist_url || '';
     render();
+    if (data.loading_names) setTimeout(() => { if (mine === loading && !$('edit').open) load(); }, 5000);
   } catch (e) {
     if (mine === loading) { $('warning').textContent = e.message; $('warning').hidden = false; }
   } finally { if (mine === loading) $('refresh').disabled = false; }
@@ -176,7 +177,7 @@ async function save(path, body, done) {
   const buttons = $('edit').querySelectorAll('button'); buttons.forEach(b => b.disabled = true); $('error').hidden = true;
   try {
     const data = await api(`api/songs/${current.song_id}/${path}`, body);
-    $('edit').close(); toast(data.warning || done(data)); await load();
+    $('edit').close(); toast(data.warning || done(data));
   } catch (e) { $('error').textContent = e.message; $('error').hidden = false; }
   finally { buttons.forEach(b => b.disabled = false); }
 }
@@ -184,6 +185,7 @@ async function save(path, body, done) {
 $('match').onsubmit = e => { e.preventDefault(); save('match', {url: $('url').value, radio: $('radio').value, replace: $('replace').checked},
   d => d.replaced ? 'Saved, and swapped in the playlist.' : 'Saved. It will be used from now on.'); };
 $('forget').onclick = () => save('forget', {reject: $('reject').checked}, () => 'Done. It will be looked up again next time it plays.');
+$('edit').onclose = () => load();
 $('close').onclick = () => $('edit').close();
 $('refresh').onclick = () => load(true);
 $('filter').onchange = $('search').oninput = render;
