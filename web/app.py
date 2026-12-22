@@ -22,6 +22,7 @@ from radios import parse_radios_from_env
 from web.spotify import SpotifyClient, SpotifyUnavailable, UnknownTrack, parse_track_id
 
 RECENT_PLAYS = 120
+MAX_NAMES_PER_REQUEST = 20
 SUSPICIOUS_BELOW = 0.6
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -146,10 +147,12 @@ def plays():
     )
     ids = {i for play in recent for i in (play.spotify_id, play.song.spotify_id) if i} | (in_playlist or set())
     known = {track.id: track for track in db.query(SpotifyTrack).filter(SpotifyTrack.id.in_(ids))}
-    # Tracks that were matched before their names were kept. Only happens once per track.
+    # Tracks that were matched before their names were kept. Only happens once per track,
+    # and a few at a time so that the page stays quick.
     missing = [i for i in dict.fromkeys(i for play in recent for i in (play.spotify_id, play.song.spotify_id)) if i and i not in known]
     if missing:
-        for track in spotify.embed_infos(missing):
+        db.commit() # don't keep a transaction open while waiting
+        for track in spotify.embed_infos(missing[:MAX_NAMES_PER_REQUEST]):
             save_track(track, db)
         db.commit()
         known = {track.id: track for track in db.query(SpotifyTrack).filter(SpotifyTrack.id.in_(ids))}

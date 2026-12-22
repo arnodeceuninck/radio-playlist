@@ -46,7 +46,8 @@ class SpotifyClient:
                 auth = SpotifyOAuth(scope='playlist-modify-public', open_browser=False)
                 if auth.validate_token(auth.cache_handler.get_cached_token()) is None:
                     raise SpotifyUnavailable("There is no valid Spotify login. Check SPOTIFY_CACHE.")
-                self._api = spotipy.Spotify(auth_manager=auth, retries=0, status_forcelist=(), requests_timeout=15)
+                # Spotipy replaces an empty status_forcelist by its defaults, which would hide how long to wait
+                self._api = spotipy.Spotify(auth_manager=auth, retries=0, status_forcelist=(599,), requests_timeout=15)
             return getattr(self._api, name)(*args, **kwargs)
         except spotipy.SpotifyException as e:
             if e.http_status == 429:

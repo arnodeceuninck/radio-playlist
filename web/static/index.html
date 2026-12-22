@@ -103,9 +103,10 @@ async function api(path, body) {
   try {
     r = await fetch(path, body && {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   } catch { throw Error('No connection to the server. If this keeps happening, reload the page to log in again.'); }
+  if (r.status === 401) { location.reload(); throw Error('Your login has expired.'); }
   // An expired login gives a login page or a refusal instead of JSON
   if (!(r.headers.get('Content-Type') || '').includes('json')) {
-    if (r.redirected || r.status === 401) { location.reload(); }
+    if (r.redirected) location.reload();
     throw Error(`Something went wrong on the server (${r.status}).`);
   }
   const data = await r.json();

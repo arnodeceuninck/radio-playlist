@@ -179,3 +179,54 @@ def test_startup_makes_no_requests(api):
     builder = SpotifyPlaylistBuilder()
     assert not builder._spotify_request_times
     assert builder.switch_playlist('Qmusic - Live Radio').playlist.spotify_id == 'P' * 22
+
+
+def test_keeps_away_while_rate_limited(monkeypatch):
+    """With the real client, to check that the wait time isn't lost on the way."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+    from web import spotify as module
+    requests_seen = []
+
+    class Limited(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests_seen.append(self.path)
+            self.send_response(429)
+            self.send_header('Retry-After', '39600')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), Limited)
+    Thread(target=server.serve_forever, daemon=True).start()
+
+    class Auth:
+        def __init__(self, **kwargs):
+            self.cache_handler = self
+
+        def get_cached_token(self):
+            return 'token'
+
+        def validate_token(self, token):
+            return token
+
+        def get_access_token(self, as_dict=False):
+            return 'token'
+
+    monkeypatch.setattr(module, 'SpotifyOAuth', Auth)
+    monkeypatch.setattr(spotipy.Spotify, '_get_id', lambda self, type, id: id)
+    client = module.SpotifyClient()
+    real = spotipy.Spotify.__init__
+
+    def init(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        self.prefix = f'http://127.0.0.1:{server.server_port}/'
+
+    monkeypatch.setattr(spotipy.Spotify, '__init__', init)
+    for _ in range(3):
+        with pytest.raises(SpotifyUnavailable, match='11.0 hours'):
+            client.playlist_tracks('P' * 22)
+    assert len(requests_seen) == 1
+    server.shutdown()
