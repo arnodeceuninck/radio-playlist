@@ -18,3 +18,6 @@ Create spotify playlists from the songs currently playing on the radio.
 - Enabled the service with `systemctl enable radio-playlist.service --now`
 - Check the status of the service with `systemctl status radio-playlist.service`
 - Hosting on a small VM? Make sure to clean your logs: `journalctl --vacuum-time=10d`
+
+### Correcting songs
+The web interface shows what the radio said it played next to the Spotify track that was picked for it. You can link a song to another Spotify track, or have it looked up again the next time it plays. It needs a [TinyAuth](https://tinyauth.app) login in front of it, see `docker-compose.web.yml` for the settings.

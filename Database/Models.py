@@ -42,10 +42,26 @@ class RadioSong(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
 
     radio_id = Column(Integer, ForeignKey('radio.id'))
-    song_id = Column(Integer, ForeignKey('song.id'))
+    song_id = Column(Integer, ForeignKey('song.id'), index=True)
     start_time = Column(DateTime, nullable=False)
     end_time = Column(DateTime, nullable=True)
+    spotify_id = Column(String, nullable=True) # the track that was added to the playlist for this play
 
     song = relationship('Song', back_populates='radios')
     radio = relationship('Radio', back_populates='songs')
 
+class SpotifyTrack(Base):
+    """Name and cover of a Spotify track, so the web interface doesn't have to ask Spotify each time."""
+    __tablename__ = 'spotify_track'
+
+    id = Column(String, primary_key=True)
+    name = Column(String, nullable=False)
+    artist = Column(String, nullable=False, default='')
+    image_url = Column(String, nullable=True)
+
+class RejectedMatch(Base):
+    """A track that was marked as wrong for a song. The search skips it."""
+    __tablename__ = 'rejected_match'
+
+    song_id = Column(Integer, ForeignKey('song.id'), primary_key=True)
+    spotify_id = Column(String, primary_key=True)

@@ -1,0 +1,22 @@
+# Lets TinyAuth check the login before anything reaches the web interface
+{
+	auto_https off
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:80 {
+	route {
+		request_header -X-Auth-Secret
+		request_header -Remote-*
+		forward_auth {$TINYAUTH_ADDRESS} {
+			uri /api/auth/caddy
+			copy_headers Remote-User
+		}
+		reverse_proxy web:8000 {
+			header_up X-Auth-Secret {$WEB_AUTH_SECRET}
+		}
+	}
+}

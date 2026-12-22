@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Radio playlist</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📻</text></svg>">
+<style>
+:root{--bg:#eef1ee;--card:#fff;--ink:#17231f;--dim:#5b6a64;--line:#d5dcd7;--accent:#b8321a;--on:#fff;--warn:#fff0cf;--warn-ink:#6b4700}
+@media(prefers-color-scheme:dark){:root{--bg:#121a17;--card:#1b2521;--ink:#e8eeea;--dim:#9aaba3;--line:#2f3c36;--accent:#ff8a6b;--on:#2a0d05;--warn:#3d2f10;--warn-ink:#ffd98a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main,header{max-width:760px;margin:auto;padding:0 16px}
+header{padding-top:20px}
+h1{font-size:1.5rem;margin:0;letter-spacing:-.02em}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+a{color:var(--accent)}
+.bar{display:flex;gap:10px;margin:14px 0;flex-wrap:wrap}
+select,input[type=search],input[type=text]{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px;min-width:0}
+.bar>*{flex:1 1 200px}
+button{font:inherit;font-weight:600;color:var(--ink);background:none;border:1px solid var(--line);border-radius:8px;padding:8px 14px;min-height:44px;cursor:pointer}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--on)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.note{background:var(--warn);color:var(--warn-ink);border-radius:8px;padding:10px 14px;margin:0 0 14px}
+ul{list-style:none;margin:0 0 60px;padding:0;background:var(--card);border:1px solid var(--line);border-radius:12px}
+li{display:grid;grid-template-columns:48px 1fr auto;gap:4px 12px;padding:14px;border-top:1px solid var(--line);align-items:start}
+li:first-child{border-top:0}
+time{color:var(--dim);font-variant-numeric:tabular-nums;font-size:.9rem;padding-top:1px}
+.body{min-width:0;overflow-wrap:anywhere}
+.label{color:var(--dim);font-size:.8rem}
+.heard{font-weight:600}
+.track{display:flex;gap:10px;align-items:center;margin-top:8px}
+.track img,.track .none{width:44px;height:44px;border-radius:4px;background:var(--line);flex:none}
+.track a{color:inherit;text-decoration-color:var(--dim);text-underline-offset:3px}
+.next{margin-top:6px;font-size:.9rem;color:var(--dim)}
+.tag{display:inline-block;background:var(--warn);color:var(--warn-ink);border-radius:5px;padding:1px 7px;font-size:.8rem;font-weight:600;margin-top:6px}
+.empty{padding:30px 16px;text-align:center;color:var(--dim);display:block}
+dialog{border:0;border-radius:14px;padding:20px;width:min(480px,calc(100vw - 24px));background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#0009}
+dialog h2{margin:0 0 4px;font-size:1.2rem;overflow-wrap:anywhere}
+dialog p{margin:0 0 16px;color:var(--dim);overflow-wrap:anywhere}
+dialog label{display:block;font-weight:600}
+dialog input[type=text]{width:100%;margin-top:6px;background:var(--bg)}
+dialog .check{font-weight:400;display:flex;gap:10px;align-items:center;min-height:44px;margin:6px 0}
+.check input{width:20px;height:20px;accent-color:var(--accent);flex:none}
+.error{color:var(--accent);font-weight:600;margin:8px 0}
+.actions{display:flex;gap:10px;flex-wrap:wrap}
+hr{border:0;border-top:1px solid var(--line);margin:20px 0}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:10px;width:max-content;max-width:calc(100vw - 32px)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><h1>Radio playlist</h1><button id="refresh">Refresh</button></div>
+  <div class="bar">
+    <select id="radio" aria-label="Radio station"></select>
+    <select id="filter" aria-label="Which songs to show">
+      <option value="playlist">In the playlist now</option>
+      <option value="all">All recently played</option>
+      <option value="wrong">Probably wrong</option>
+    </select>
+    <input id="search" type="search" placeholder="Search title or artist" aria-label="Search title or artist">
+  </div>
+</header>
+<main>
+  <p class="note" id="warning" role="status" hidden></p>
+  <p class="label"><span id="count" role="status"></span> <a id="open" target="_blank" rel="noopener" hidden>Open playlist in Spotify</a></p>
+  <ul id="list"></ul>
+</main>
+
+<dialog id="edit" aria-labelledby="edit-title">
+  <h2 id="edit-title"></h2>
+  <p id="edit-now"></p>
+  <form id="match">
+    <label>Correct Spotify link
+      <input type="text" id="url" inputmode="url" autocomplete="off" placeholder="https://open.spotify.com/track/…" required>
+    </label>
+    <label class="check"><input type="checkbox" id="replace" checked> Also swap it in the playlist now</label>
+    <div class="actions"><button class="main">Use this song</button><a id="find" target="_blank" rel="noopener" style="align-self:center">Search on Spotify</a></div>
+  </form>
+  <div id="forget-part">
+    <hr>
+    <label class="check"><input type="checkbox" id="reject" checked> Don't pick this version again</label>
+    <button id="forget">Look it up again next time</button>
+  </div>
+  <p class="error" id="error" role="alert" hidden></p>
+  <hr>
+  <button id="close">Close</button>
+</dialog>
+<div id="toast" role="status" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids); return e; };
+const name = t => t.name ? (t.artist ? `${t.name} – ${t.artist}` : t.name) : 'Name not loaded yet';
+let plays = [], current = null, loading = 0;
+
+async function api(path, body) {
+  let r;
+  try {
+    r = await fetch(path, body && {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  } catch { throw Error('No connection to the server. If this keeps happening, reload the page to log in again.'); }
+  // An expired login gives a login page or a refusal instead of JSON
+  if (!(r.headers.get('Content-Type') || '').includes('json')) {
+    if (r.redirected || r.status === 401) { location.reload(); }
+    throw Error(`Something went wrong on the server (${r.status}).`);
+  }
+  const data = await r.json();
+  if (!r.ok) throw Error(data.error);
+  return data;
+}
+
+function toast(text) {
+  $('toast').textContent = text; $('toast').hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => $('toast').hidden = true, 6000);
+}
+
+function trackView(t) {
+  const link = el('a', '', name(t)); link.href = t.url; link.target = '_blank'; link.rel = 'noopener';
+  let img = el('span', 'none');
+  if (t.image) { img = el('img'); img.src = t.image; img.alt = ''; img.loading = 'lazy'; }
+  return el('div', 'track', img, el('div', '', el('div', 'label', 'On Spotify'), link));
+}
+
+function row(p) {
+  const body = el('div', 'body', el('div', 'label', 'Played on the radio'), el('div', 'heard', `${p.heard.title} – ${p.heard.artist || 'unknown artist'}`));
+  body.append(p.track ? trackView(p.track) : el('div', 'next', 'Not found on Spotify'));
+  if (p.track && !p.next) body.append(el('div', 'next', 'Will be looked up again next time'));
+  else if (p.track && p.next.id !== p.track.id) body.append(el('div', 'next', `Next time: ${name(p.next)}`));
+  if (p.suspicious) body.append(el('span', 'tag', 'Different artist?'));
+  const edit = el('button', '', 'Fix'); edit.setAttribute('aria-label', `Fix ${p.heard.title}`); edit.onclick = () => openEdit(p);
+  const d = p.played_at, time = el('time', '', d.slice(11, 16)); time.dateTime = d; time.title = d.replace('T', ' ').slice(0, 16);
+  const day = new Date(d);
+  if (day.toDateString() !== new Date().toDateString()) time.append(el('div', 'label', day.toLocaleDateString('en-GB', {day: 'numeric', month: 'short'})));
+  return el('li', '', time, body, edit);
+}
+
+function render() {
+  const q = $('search').value.trim().toLowerCase(), f = $('filter').value;
+  const shown = plays.filter(p =>
+    (f === 'all' || (f === 'wrong' ? p.suspicious || !p.track : p.in_playlist !== false && p.track)) &&
+    (!q || [p.heard.title, p.heard.artist, p.track?.name, p.track?.artist].join(' ').toLowerCase().includes(q)));
+  $('count').textContent = `${shown.length} ${shown.length === 1 ? 'song' : 'songs'}, newest first.`;
+  $('list').replaceChildren(...(shown.length ? shown.map(row) : [el('li', 'empty', f === 'wrong' && !q ? 'Nothing looks wrong here.' : 'No songs to show.')]));
+}
+
+async function load(fresh) {
+  const mine = ++loading; $('refresh').disabled = true;
+  try {
+    const data = await api(`api/plays?radio=${encodeURIComponent($('radio').value)}${fresh ? '&fresh' : ''}`);
+    if (mine !== loading) return;
+    plays = data.plays;
+    $('warning').textContent = data.warning ? `${data.warning} Showing recently played songs, which may differ from the playlist.` : ''; $('warning').hidden = !data.warning;
+    $('open').hidden = !data.playlist_url; $('open').href = data.playlist_url || '';
+    render();
+  } catch (e) {
+    if (mine === loading) { $('warning').textContent = e.message; $('warning').hidden = false; }
+  } finally { if (mine === loading) $('refresh').disabled = false; }
+}
+
+function openEdit(p) {
+  current = p;
+  $('edit-title').textContent = `${p.heard.title} – ${p.heard.artist || 'unknown artist'}`;
+  $('edit-now').textContent = p.next ? `Now linked to: ${name(p.next)}` : 'Not linked to a Spotify song. It will be looked up next time.';
+  $('find').href = 'https://open.spotify.com/search/' + encodeURIComponent(`${p.heard.title} ${p.heard.artist || ''}`);
+  $('url').value = ''; $('error').hidden = true; $('forget-part').hidden = !p.next;
+  $('replace').checked = $('reject').checked = true;
+  $('edit').showModal();
+}
+
+async function save(path, body, done) {
+  const buttons = $('edit').querySelectorAll('button'); buttons.forEach(b => b.disabled = true); $('error').hidden = true;
+  try {
+    const data = await api(`api/songs/${current.song_id}/${path}`, body);
+    $('edit').close(); toast(data.warning || done(data)); await load();
+  } catch (e) { $('error').textContent = e.message; $('error').hidden = false; }
+  finally { buttons.forEach(b => b.disabled = false); }
+}
+
+$('match').onsubmit = e => { e.preventDefault(); save('match', {url: $('url').value, radio: $('radio').value, replace: $('replace').checked},
+  d => d.replaced ? 'Saved, and swapped in the playlist.' : 'Saved. It will be used from now on.'); };
+$('forget').onclick = () => save('forget', {reject: $('reject').checked}, () => 'Done. It will be looked up again next time it plays.');
+$('close').onclick = () => $('edit').close();
+$('refresh').onclick = () => load(true);
+$('filter').onchange = $('search').oninput = render;
+$('radio').onchange = () => { try { localStorage.radio = $('radio').value; } catch {} plays = []; render(); load(); };
+
+(async () => {
+  try {
+    const radios = await api('api/radios');
+    $('radio').append(...radios.map(r => new Option(r.name, r.id)));
+    let last; try { last = localStorage.radio; } catch {}
+    if (radios.some(r => r.id === last)) $('radio').value = last;
+    else if (radios.some(r => r.id === 'be.qmusic')) $('radio').value = 'be.qmusic';
+    await load();
+  } catch (e) { $('warning').textContent = e.message; $('warning').hidden = false; }
+})();
+</script>
+</body>
+</html>

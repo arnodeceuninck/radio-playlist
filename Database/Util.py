@@ -1,4 +1,4 @@
-from Database import Song, RadioSong, session, Radio
+from Database import Song, RadioSong, session, Radio, SpotifyTrack, RejectedMatch
 from sqlalchemy import desc, column
 
 def get_last_radio_song(radio_name):
@@ -19,3 +19,16 @@ def get_or_create_radio(name):
         session.add(radio)
         session.commit()
     return radio
+
+def save_track(track, db=session):
+    """Remember the name, artists and cover of a track from a Spotify API response."""
+    images = track.get('album', {}).get('images') or []
+    db.merge(SpotifyTrack(
+        id=track['id'],
+        name=track['name'],
+        artist=', '.join(artist['name'] for artist in track['artists']),
+        image_url=images[-1]['url'] if images else None, # the last one is the smallest
+    ))
+
+def get_rejected_ids(song, db=session):
+    return {r.spotify_id for r in db.query(RejectedMatch).filter_by(song_id=song.id)}

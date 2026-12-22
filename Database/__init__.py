@@ -1,4 +1,4 @@
-from Database.Models import Song, Playlist, Radio, RadioSong
+from Database.Models import Song, Playlist, Radio, RadioSong, SpotifyTrack, RejectedMatch
 from Database.Database import create_session
 from dotenv import load_dotenv
 

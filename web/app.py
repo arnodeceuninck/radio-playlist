@@ -1,0 +1,246 @@
+"""Web interface to check and correct which Spotify track was picked for a song on the radio.
+
+There is no login in here. A proxy has to handle that and pass WEB_AUTH_SECRET along with each
+request, see docker-compose.web.yml.
+"""
+import hmac
+import logging
+import os
+from difflib import SequenceMatcher
+
+from dotenv import load_dotenv
+from flask import Flask, abort, jsonify, request
+from sqlalchemy import create_engine
+from sqlalchemy.orm import joinedload, scoped_session, sessionmaker
+
+load_dotenv()
+
+from Database import Playlist, Radio, RadioSong, RejectedMatch, Song, SpotifyTrack, session as startup_session
+from Database.Util import save_track
+from cache_loader import load_cache_from_env
+from radios import parse_radios_from_env
+from web.spotify import SpotifyClient, SpotifyUnavailable, UnknownTrack, parse_track_id
+
+RECENT_PLAYS = 120
+SUSPICIOUS_BELOW = 0.6
+
+logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
+startup_session.close()
+load_cache_from_env()
+
+AUTH_SECRET = os.environ['WEB_AUTH_SECRET']
+if len(AUTH_SECRET) < 32:
+    raise RuntimeError("WEB_AUTH_SECRET must have at least 32 characters")
+
+# The playlist builder shares one session for its whole life, here each request gets its own
+db = scoped_session(sessionmaker(bind=create_engine(os.environ['DATABASE_URL'], pool_pre_ping=True)))
+spotify = SpotifyClient()
+app = Flask(__name__)
+
+
+@app.before_request
+def check_access():
+    if request.path == '/health':
+        return
+    if not hmac.compare_digest(request.headers.get('X-Auth-Secret', '').encode(), AUTH_SECRET.encode()):
+        abort(403)
+    # Other sites can't make the browser send JSON here without permission
+    if request.method == 'POST' and not request.is_json:
+        abort(415)
+
+
+@app.after_request
+def set_headers(response):
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+@app.teardown_appcontext
+def close_session(_):
+    db.remove()
+
+
+def problem(message, status=400):
+    return jsonify(error=message), status
+
+
+def get_radios():
+    """Radio identifier -> playlist name, for example be.qmusic -> Qmusic - Live Radio"""
+    radios = parse_radios_from_env()
+    if radios is None:
+        return {radio.name: radio.name for radio in db.query(Radio).order_by(Radio.name)}
+    return {identifier: name for name, identifier in radios.items()}
+
+
+def get_playlist_id(radio):
+    playlist = db.query(Playlist).filter_by(name=get_radios().get(radio)).first()
+    return playlist.spotify_id if playlist else None
+
+
+def similarity(a, b):
+    return SequenceMatcher(None, a.lower(), b.lower()).ratio()
+
+
+def looks_wrong(song, track):
+    """The artist is the best hint: covers have the right title, but someone else's name."""
+    if track is None or not track.artist or not song.artist:
+        return False
+    heard, found = song.artist.lower(), track.artist.lower()
+    first = found.split(', ')[0]
+    if first in heard or heard in found:
+        return False
+    return similarity(heard, first) < SUSPICIOUS_BELOW
+
+
+def track_json(track_id, tracks):
+    if track_id is None:
+        return None
+    track = tracks.get(track_id)
+    return {
+        'id': track_id,
+        'url': f'https://open.spotify.com/track/{track_id}',
+        'name': track.name if track else None,
+        'artist': track.artist if track else None,
+        'image': track.image_url if track else None,
+    }
+
+
+@app.get('/health')
+def health():
+    return 'ok'
+
+
+@app.get('/')
+def index():
+    return app.send_static_file('index.html')
+
+
+@app.get('/api/radios')
+def radios():
+    return jsonify([{'id': id, 'name': name.replace(' - Live Radio', '')} for id, name in get_radios().items()])
+
+
+@app.get('/api/plays')
+def plays():
+    radio = request.args.get('radio')
+    if radio not in get_radios():
+        return problem("Unknown radio.", 404)
+
+    playlist_id, warning, in_playlist = get_playlist_id(radio), None, None
+    if playlist_id:
+        try:
+            tracks = [t for t in spotify.playlist_tracks(playlist_id, fresh='fresh' in request.args) if t and t.get('id')]
+            in_playlist = {track['id'] for track in tracks}
+            for track in {track['id']: track for track in tracks}.values():
+                save_track(track, db)
+            db.commit()
+        except SpotifyUnavailable as e:
+            warning = str(e)
+
+    recent = (
+        db.query(RadioSong).join(Radio).options(joinedload(RadioSong.song))
+        .filter(Radio.name == radio).order_by(RadioSong.id.desc()).limit(RECENT_PLAYS).all()
+    )
+    ids = {i for play in recent for i in (play.spotify_id, play.song.spotify_id) if i} | (in_playlist or set())
+    known = {track.id: track for track in db.query(SpotifyTrack).filter(SpotifyTrack.id.in_(ids))}
+    # Tracks that were matched before their names were kept. Only happens once per track.
+    missing = [i for i in dict.fromkeys(i for play in recent for i in (play.spotify_id, play.song.spotify_id)) if i and i not in known]
+    if missing:
+        for track in spotify.embed_infos(missing):
+            save_track(track, db)
+        db.commit()
+        known = {track.id: track for track in db.query(SpotifyTrack).filter(SpotifyTrack.id.in_(ids))}
+
+    rows = []
+    for play in recent:
+        song = play.song
+        added_id = play.spotify_id or song.spotify_id
+        rows.append({
+            'song_id': song.id,
+            'played_at': play.start_time.isoformat(),
+            'heard': {'title': song.title, 'artist': song.artist},
+            'track': track_json(added_id, known),
+            'next': track_json(song.spotify_id, known),
+            'in_playlist': None if in_playlist is None else added_id in in_playlist,
+            'suspicious': added_id == song.spotify_id and looks_wrong(song, known.get(added_id)),
+        })
+
+    return jsonify(
+        plays=rows,
+        warning=warning,
+        playlist_url=f'https://open.spotify.com/playlist/{playlist_id}' if playlist_id else None,
+    )
+
+
+def change_match(song, new_id):
+    """Point a song to another track (or none) and keep what was added for earlier plays."""
+    db.query(RadioSong).filter_by(song_id=song.id, spotify_id=None).update({'spotify_id': song.spotify_id})
+    song.spotify_id = new_id
+
+
+@app.post('/api/songs/<int:song_id>/match')
+def set_match(song_id):
+    data = request.get_json()
+    song = db.get(Song, song_id)
+    if song is None:
+        return problem("Unknown song.", 404)
+    new_id = parse_track_id(data.get('url'))
+    if new_id is None:
+        return problem("That isn't a Spotify track link. It should look like https://open.spotify.com/track/…")
+
+    try:
+        save_track(spotify.track(new_id), db)
+    except UnknownTrack:
+        return problem("Spotify doesn't know this track.")
+    except SpotifyUnavailable as e:
+        return problem(str(e), 503)
+
+    # The playlist can hold another track than the current match, if that was changed before
+    old_ids = {song.spotify_id}
+    radio = data.get('radio')
+    radio_id = db.query(Radio.id).filter_by(name=radio).scalar()
+    recent = (
+        db.query(RadioSong).filter_by(song_id=song.id, radio_id=radio_id)
+        .order_by(RadioSong.id.desc()).limit(RECENT_PLAYS).all()
+    )
+    old_ids = (old_ids | {play.spotify_id for play in recent}) - {None, new_id}
+
+    db.query(RejectedMatch).filter_by(song_id=song.id, spotify_id=new_id).delete()
+    change_match(song, new_id)
+    db.commit()
+
+    replaced, warning = 0, None
+    playlist_id = get_playlist_id(radio) if data.get('replace') else None
+    if playlist_id:
+        # Leave tracks alone that also belong to another song
+        shared = {i for (i,) in db.query(Song.spotify_id).filter(Song.spotify_id.in_(old_ids), Song.id != song.id)}
+        try:
+            for old_id in old_ids - shared:
+                count = spotify.replace_track(playlist_id, old_id, new_id)
+                replaced += count
+                if count:
+                    db.query(RadioSong).filter_by(song_id=song.id, radio_id=radio_id, spotify_id=old_id).update({'spotify_id': new_id})
+                    db.commit()
+        except SpotifyUnavailable as e:
+            warning = f"Saved for next time, but the playlist itself wasn't changed. {e}"
+        if shared and not warning:
+            warning = "Saved for next time. The playlist wasn't changed, because another song uses the same track."
+    logging.info(f"Song '{song}' now uses track {new_id}, replaced {replaced} in the playlist")
+    return jsonify(replaced=replaced, warning=warning)
+
+
+@app.post('/api/songs/<int:song_id>/forget')
+def forget_match(song_id):
+    song = db.get(Song, song_id)
+    if song is None:
+        return problem("Unknown song.", 404)
+    if song.spotify_id:
+        if request.get_json().get('reject'):
+            db.merge(RejectedMatch(song_id=song.id, spotify_id=song.spotify_id))
+        logging.info(f"Song '{song}' no longer uses track {song.spotify_id}")
+        change_match(song, None)
+        db.commit()
+    return jsonify(ok=True)
