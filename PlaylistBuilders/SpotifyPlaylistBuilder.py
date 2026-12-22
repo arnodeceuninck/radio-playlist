@@ -4,11 +4,13 @@ import spotipy
 import spotipy.util
 import logging
 from collections import deque
+from datetime import datetime
 from threading import Lock
 from spotipy.oauth2 import SpotifyClientCredentials, SpotifyOAuth
 from difflib import SequenceMatcher
 
 from Database import session, Playlist
+from Database.Util import save_track, get_rejected_ids
 
 class SpotifyPlaylistBuilder:
     SPOTIFY_REQUEST_MIN_INTERVAL_S = 10.0
@@ -47,20 +49,9 @@ class SpotifyPlaylistBuilder:
         # playlists = self.spotify.current_user_playlists()
         # return {playlist['name']: playlist for playlist in playlists['items']}
 
-        # Instead, load all playlists based on the ids from the database.
-        db_playlists = session.query(Playlist).all()
-        playlists = {}
-        for playlist in db_playlists:
-            playlist_id = playlist.spotify_id
-            playlist_json = self._spotify_request(
-                f"load playlist {playlist.name}",
-                self.spotify.playlist,
-                playlist_id,
-            )
-            playlists[playlist.name] = playlist_json
-
-        return playlists
-  
+        # Instead, use the ids from the database. Only the id is needed, so don't ask Spotify for the rest:
+        # one deleted playlist would crash the startup, and restarting over and over uses up the rate limit.
+        return {playlist.name: {'id': playlist.spotify_id} for playlist in session.query(Playlist).all()}
 
     def get_or_create_playlist(self, playlist_name):
         if playlist_name not in self.playlist_map:
@@ -111,7 +102,11 @@ class SpotifyPlaylistBuilder:
         )
         logging.info(f"SpotifyPlaylistBuilder: Song '{song}' added to playlist")
 
+        radio_song.spotify_id = track_id
         self.playlist.song_count += 1
+        self.playlist.updated_at = datetime.now()
+        self.playlist.last_song_id = song.id
+        session.commit()
 
         self.remove_oldest_songs_if_needed()
 
@@ -137,20 +132,22 @@ class SpotifyPlaylistBuilder:
             return song.spotify_id
         
         # if not found in the database, search on Spotify
-        # take three songs, search the best match
+        # take three songs (plus one for each match that was marked as wrong), search the best match
+        rejected_ids = get_rejected_ids(song)
         results = self._spotify_request(
             f"search for track {song}",
             self.spotify.search,
             q=f"{song.title} {song.artist}",
             type='track',
-            limit=3,
+            limit=min(10, 3 + len(rejected_ids)),
         )
-        tracks = results['tracks']['items']
+        tracks = [track for track in results['tracks']['items'] if track['id'] not in rejected_ids]
         if len(tracks) == 0:
             return None
         best_match_track = self.get_best_match(tracks, song)
         track_id = best_match_track['id']
         logging.info(f"Best match: {best_match_track['name']} - {best_match_track['artists'][0]['name']}")
+        save_track(best_match_track)
         self.add_track_id_to_song(song, track_id)
         return track_id
     

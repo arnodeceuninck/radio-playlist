@@ -1,0 +1,43 @@
+# The web interface, with a TinyAuth login for the admin part. To use it, set in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.web.yml
+#   WEB_AUTH_SECRET=<openssl rand -hex 32>
+#   TINYAUTH_NETWORK=<docker network where TinyAuth runs>
+#   TINYAUTH_ADDRESS=tinyauth:3000
+services:
+  web:
+    build: .
+    restart: always
+    command: gunicorn --bind 0.0.0.0:8000 --workers 1 --threads 4 --timeout 60 web.app:app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      alembic-db-upgrade:
+        condition: service_completed_successfully
+    networks:
+      - postgres-db-network
+      - web-network
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - TZ=Europe/Amsterdam
+
+  web-login:
+    image: caddy:2-alpine
+    restart: always
+    ports:
+      - 127.0.0.1:${WEB_PORT:-8095}:80
+    volumes:
+      - ./web/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - web-network
+      - tinyauth-network
+    environment:
+      - WEB_AUTH_SECRET=${WEB_AUTH_SECRET:?set WEB_AUTH_SECRET in .env}
+      - TINYAUTH_ADDRESS=${TINYAUTH_ADDRESS:-tinyauth:3000}
+
+networks:
+  web-network:
+  tinyauth-network:
+    external: true
+    name: ${TINYAUTH_NETWORK:?set TINYAUTH_NETWORK in .env}
