@@ -1,4 +1,4 @@
-# Lets TinyAuth check the login before anything reaches the web interface
+# Lets TinyAuth check the login before anything reaches the admin part. The overview page is public.
 {
 	auto_https off
 	admin off
@@ -11,12 +11,20 @@
 	route {
 		request_header -X-Auth-Secret
 		request_header -Remote-*
-		forward_auth {$TINYAUTH_ADDRESS} {
-			uri /api/auth/caddy
-			copy_headers Remote-User
+
+		@admin path /admin /admin/*
+		handle @admin {
+			forward_auth {$TINYAUTH_ADDRESS} {
+				uri /api/auth/caddy
+				copy_headers Remote-User
+			}
+			reverse_proxy web:8000 {
+				header_up X-Auth-Secret {$WEB_AUTH_SECRET}
+			}
 		}
-		reverse_proxy web:8000 {
-			header_up X-Auth-Secret {$WEB_AUTH_SECRET}
+
+		handle {
+			reverse_proxy web:8000
 		}
 	}
 }

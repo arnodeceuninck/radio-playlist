@@ -1,4 +1,4 @@
-# The web interface to correct songs, behind a TinyAuth login. To use it, set in .env:
+# The web interface, with a TinyAuth login for the admin part. To use it, set in .env:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.web.yml
 #   WEB_AUTH_SECRET=<openssl rand -hex 32>
 #   TINYAUTH_NETWORK=<docker network where TinyAuth runs>

@@ -17,7 +17,7 @@ os.environ.update(
 os.environ.pop('SPOTIFY_CACHE', None)
 
 import spotipy
-from Database import Playlist, Radio, RadioSong, RejectedMatch, Song, session
+from Database import Playlist, Radio, RadioSong, RejectedMatch, Song, Station, session
 from PlaylistBuilders.SpotifyPlaylistBuilder import SpotifyPlaylistBuilder
 from web import app as web
 from web.spotify import SpotifyUnavailable, parse_track_id
@@ -68,13 +68,14 @@ class FakeApi:
 
 @pytest.fixture
 def api():
-    for model in (RejectedMatch, RadioSong, Song, Radio, Playlist):
+    for model in (RejectedMatch, RadioSong, Playlist, Song, Radio, Station):
         session.query(model).delete()
     radio = Radio(id=8, name='be.qmusic')
     viva = Song(id=1, title='Viva la vida', artist='COLDPLAY', spotify_id=WRONG)
     animal = Song(id=2, title='Animal', artist='KATSEYE', spotify_id=OTHER)
     session.add_all([radio, viva, animal, Playlist(name='Qmusic - Live Radio', spotify_id='P' * 22)])
     session.flush()
+    web.seed_stations(session)
     session.add_all([RadioSong(radio_id=8, song_id=s, start_time=datetime(2026, 12, 22, 15, m)) for m, s in enumerate([2, 1, 2, 1])])
     session.commit()
     web.spotify = web.SpotifyClient()
@@ -89,15 +90,82 @@ def client(api):
 
 
 def plays(client):
-    return client.get('/api/plays?radio=be.qmusic&fresh', headers=AUTH).get_json()
+    return client.get('/admin/api/plays?radio=be.qmusic&fresh', headers=AUTH).get_json()
 
 
-def test_needs_login(client):
-    for path in ('/', '/api/radios', '/api/plays?radio=be.qmusic', '/static/index.html'):
+def test_only_admin_needs_login(client):
+    for path in ('/admin', '/admin/', '/admin/songs', '/admin/api/radios/available', '/admin/api/plays?radio=be.qmusic'):
         assert client.get(path).status_code == 403
-    assert client.post('/api/songs/1/forget', json={}).status_code == 403
-    assert client.post('/api/songs/1/forget', data='{}', headers=AUTH).status_code == 415
-    assert client.get('/health').status_code == 200
+        assert client.get(path, headers={'X-Auth-Secret': 'x' * 32}).status_code == 403
+        assert client.get(path, headers=AUTH).status_code in (200, 302)
+    for path in ('/admin/api/songs/1/forget', '/admin/api/radios', '/admin/api/radios/be.qmusic/remove'):
+        assert client.post(path, json={}).status_code == 403
+        assert client.post(path, data='{}', headers=AUTH).status_code == 415
+    for path in ('/', '/style.css', '/common.js', '/api/radios', '/health'):
+        assert client.get(path).status_code == 200
+    # Other spellings of the path don't get to the admin part either
+    for path in ('/Admin/', '/x/../admin/songs', '/admin%2fsongs', '/songs.html', '/static/songs.html'):
+        assert client.get(path).status_code in (403, 404, 308)
+
+
+def test_overview(client):
+    session.query(Playlist).update({'updated_at': datetime(2026, 12, 22, 15, 4), 'last_song_id': 2})
+    session.commit()
+    mnm, qmusic = client.get('/api/radios').get_json()
+    assert (mnm['name'], mnm['playlist_url'], mnm['updated_at']) == ('MNM', None, None)
+    assert qmusic['playlist_url'] == 'https://open.spotify.com/playlist/' + 'P' * 22
+    assert qmusic['updated_at'].startswith('2026-12-22T15:04:00') and len(qmusic['updated_at']) > 19
+    assert qmusic['last_song'] == {'title': 'Animal', 'artist': 'KATSEYE'}
+
+
+def names(client):
+    return [radio['name'] for radio in client.get('/api/radios').get_json()]
+
+
+def test_add_and_remove_radios(client, monkeypatch):
+    def post(path, **data):
+        return client.post('/admin/api/radios' + path, headers=AUTH, json=data)
+
+    monkeypatch.setattr(web, 'look_up_radio', lambda id: {'nl.radio538': 'Radio 538', 'be.other': 'MNM'}.get(id))
+    assert names(client) == ['MNM', 'Qmusic']
+    assert post('/be.mnm/remove').status_code == 200
+    assert names(client) == ['Qmusic']
+    assert 'be.mnm' in [r['id'] for r in client.get('/admin/api/radios/available', headers=AUTH).get_json()]
+    assert post('', radio='be.mnm').get_json() == {'name': 'MNM'}
+    assert post('', radio='be.joe').get_json() == {'name': 'JOE'}
+    assert post('', radio='https://onlineradiobox.com/nl/radio538/playlist/?lang=en').get_json() == {'name': 'Radio 538'}
+    assert names(client) == ['JOE', 'MNM', 'Qmusic', 'Radio 538']
+    assert post('', radio='be.other').status_code == 409
+    for bad in ('be.nothere', '', 'hello', None, 'https://example.com/be/joe', 'be.../x'):
+        assert post('', radio=bad).status_code == 400
+    assert post('/be.unknown/remove').status_code == 404
+
+
+def test_builder_follows_the_radios(api, monkeypatch):
+    import main
+    polled = []
+
+    class Builder:
+        add_song = print
+
+        def switch_playlist(self, name):
+            polled.append(name)
+
+    monkeypatch.setattr(main.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(main.OnlineRadioBoxSongChangeDetector, 'handle_new_songs', lambda self: None)
+    builder = main.MultiRadioPlaylistBuilder(Builder())
+    builder.poll()
+    assert polled == ['MNM - Live Radio', 'Qmusic - Live Radio']
+    client, polled[:] = web.app.test_client(), []
+    client.post('/admin/api/radios/be.mnm/remove', headers=AUTH, json={})
+    client.post('/admin/api/radios', headers=AUTH, json={'radio': 'be.joe'})
+    builder.poll()
+    assert polled == ['JOE - Live Radio', 'Qmusic - Live Radio']
+    session.query(Station).update({'enabled': False})
+    session.commit()
+    polled.clear()
+    builder.poll()
+    assert polled == []
 
 
 def test_shows_heard_and_picked(client):
@@ -123,7 +191,7 @@ def test_loads_missing_names_in_background(client, api):
 
 
 def test_replace(client, api):
-    r = client.post('/api/songs/1/match', headers=AUTH, json={
+    r = client.post('/admin/api/songs/1/match', headers=AUTH, json={
         'url': f'https://open.spotify.com/intl-nl/track/{RIGHT}?si=abc', 'radio': 'be.qmusic', 'replace': True})
     assert r.get_json() == {'replaced': 2, 'warning': None}
     assert api.playlist == [OTHER, RIGHT, OTHER, RIGHT]
@@ -132,7 +200,7 @@ def test_replace(client, api):
 
 
 def test_only_next_time(client, api):
-    client.post('/api/songs/1/match', headers=AUTH, json={'url': RIGHT, 'radio': 'be.qmusic', 'replace': False})
+    client.post('/admin/api/songs/1/match', headers=AUTH, json={'url': RIGHT, 'radio': 'be.qmusic', 'replace': False})
     assert WRONG in api.playlist
     row = plays(client)['plays'][0]
     assert row['track']['id'] == WRONG and row['next']['id'] == RIGHT
@@ -140,25 +208,25 @@ def test_only_next_time(client, api):
 
 def test_saves_while_rate_limited(client, api):
     api.limited = True
-    r = client.post('/api/songs/1/match', headers=AUTH, json={'url': RIGHT, 'radio': 'be.qmusic', 'replace': True})
+    r = client.post('/admin/api/songs/1/match', headers=AUTH, json={'url': RIGHT, 'radio': 'be.qmusic', 'replace': True})
     assert r.status_code == 200 and '2.0 hours' in r.get_json()['warning']
     data = plays(client)
     assert 'rate limiting' in data['warning'] and len(data['plays']) == 4
     assert data['plays'][0]['track']['id'] == WRONG and data['plays'][0]['next']['id'] == RIGHT
     # Trying again later still finds the wrong one in the playlist
     api.limited, web.spotify._blocked_until = False, 0
-    r = client.post('/api/songs/1/match', headers=AUTH, json={'url': RIGHT, 'radio': 'be.qmusic', 'replace': True})
+    r = client.post('/admin/api/songs/1/match', headers=AUTH, json={'url': RIGHT, 'radio': 'be.qmusic', 'replace': True})
     assert r.get_json()['replaced'] == 2 and WRONG not in api.playlist
 
 
 def test_bad_links(client):
     for url in ('', 'hello', f'https://open.spotify.com/album/{RIGHT}', 'x' * 23, 'N' * 22):
-        assert client.post('/api/songs/1/match', headers=AUTH, json={'url': url}).status_code == 400
+        assert client.post('/admin/api/songs/1/match', headers=AUTH, json={'url': url}).status_code == 400
     assert parse_track_id(f'spotify:track:{RIGHT}') == RIGHT
 
 
 def test_forget_and_look_up_again(client, api):
-    client.post('/api/songs/1/forget', headers=AUTH, json={'reject': True})
+    client.post('/admin/api/songs/1/forget', headers=AUTH, json={'reject': True})
     row = plays(client)['plays'][0]
     assert row['track']['id'] == WRONG and row['next'] is None
 
@@ -186,6 +254,7 @@ def test_forget_and_look_up_again(client, api):
     session.commit()
     builder.add_song(play)
     assert added == [f'spotify:track:{RIGHT}']
+    assert builder.playlist.last_song_id == 1 and builder.playlist.updated_at
     assert play.spotify_id == RIGHT and play.song.spotify_id == RIGHT
 
 

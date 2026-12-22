@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Live radio on Spotify</title>
+<meta name="description" content="Spotify playlists that follow what's playing on the radio.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📻</text></svg>">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Live radio on Spotify</h1>
+  <p class="lead">These playlists follow what's playing on the radio. The most recently played song is at the end.</p>
+</header>
+<main>
+  <p class="note" id="warning" role="status" hidden></p>
+  <ul id="list" class="radios"><li class="empty">Loading…</li></ul>
+  <footer><a href="/admin/">Manage</a></footer>
+</main>
+<script src="/common.js"></script>
+<script>
+function row(r) {
+  const body = el('div', 'body', el('h2', '', r.name), updated(r));
+  if (r.last_song) body.append(el('div', 'last', `Last song: ${r.last_song.title} – ${r.last_song.artist || 'unknown artist'}`));
+  const item = el('li', '', body);
+  if (r.playlist_url) {
+    const link = el('a', 'button', 'Open playlist'); link.href = r.playlist_url; link.target = '_blank'; link.rel = 'noopener';
+    link.setAttribute('aria-label', `Open the ${r.name} playlist on Spotify`);
+    item.append(link);
+  }
+  return item;
+}
+async function load() {
+  try {
+    const radios = await api('/api/radios');
+    $('list').replaceChildren(...(radios.length ? radios.map(row) : [el('li', 'empty', 'No radios are running right now.')]));
+    $('warning').hidden = true;
+  } catch (e) { $('warning').textContent = e.message; $('warning').hidden = false; }
+}
+load();
+setInterval(() => document.hidden || load(), 60000);
+</script>
+</body>
+</html>

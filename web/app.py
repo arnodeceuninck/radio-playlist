@@ -1,31 +1,35 @@
-"""Web interface to check and correct which Spotify track was picked for a song on the radio.
+"""Web interface: a public overview of the radios, and an admin part to manage them and correct songs.
 
 There is no login in here. A proxy has to handle that and pass WEB_AUTH_SECRET along with each
-request, see docker-compose.web.yml.
+request to /admin, see docker-compose.web.yml.
 """
 import hmac
 import logging
 import os
+import re
 from difflib import SequenceMatcher
 from threading import Lock, Thread
 
+import requests
+from bs4 import BeautifulSoup
 from dotenv import load_dotenv
-from flask import Flask, abort, jsonify, request
+from flask import Flask, abort, jsonify, redirect, request, send_from_directory
 from sqlalchemy import create_engine
 from sqlalchemy.orm import joinedload, scoped_session, sessionmaker
 
 load_dotenv()
 
-from Database import Playlist, Radio, RadioSong, RejectedMatch, Song, SpotifyTrack, session as startup_session
+from Database import Playlist, Radio, RadioSong, RejectedMatch, Song, SpotifyTrack, Station, session as startup_session
 from Database.Util import save_track
 from cache_loader import load_cache_from_env
-from radios import parse_radios_from_env
+from radios import KNOWN_RADIOS, enabled_radios, seed_stations
 from web.spotify import SpotifyClient, SpotifyUnavailable, UnknownTrack, parse_track_id
 
 RECENT_PLAYS = 120
 SUSPICIOUS_BELOW = 0.6
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
+seed_stations(startup_session)
 startup_session.close()
 load_cache_from_env()
 
@@ -36,12 +40,15 @@ if len(AUTH_SECRET) < 32:
 # The playlist builder shares one session for its whole life, here each request gets its own
 db = scoped_session(sessionmaker(bind=create_engine(os.environ['DATABASE_URL'], pool_pre_ping=True)))
 spotify = SpotifyClient()
-app = Flask(__name__)
+app = Flask(__name__, static_folder=None)
+# Everything else needs a login
+PUBLIC = {'health', 'overview_page', 'shared_file', 'radios'}
+PAGES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 
 
 @app.before_request
 def check_access():
-    if request.path == '/health':
+    if request.endpoint in PUBLIC:
         return
     if not hmac.compare_digest(request.headers.get('X-Auth-Secret', '').encode(), AUTH_SECRET.encode()):
         abort(403)
@@ -69,11 +76,7 @@ def problem(message, status=400):
 
 
 def get_radios():
-    """Radio identifier -> playlist name, for example be.qmusic -> Qmusic - Live Radio"""
-    radios = parse_radios_from_env()
-    if radios is None:
-        return {radio.name: radio.name for radio in db.query(Radio).order_by(Radio.name)}
-    return {identifier: name for name, identifier in radios.items()}
+    return enabled_radios(db)
 
 
 def get_playlist_id(radio):
@@ -115,16 +118,122 @@ def health():
 
 
 @app.get('/')
-def index():
-    return app.send_static_file('index.html')
+def overview_page():
+    return send_from_directory(PAGES, 'overview.html')
+
+
+@app.get('/<any("style.css", "common.js"):name>')
+def shared_file(name):
+    return send_from_directory(PAGES, name)
+
+
+@app.get('/admin')
+def admin():
+    return redirect('/admin/')
+
+
+@app.get('/admin/')
+def radios_page():
+    return send_from_directory(PAGES, 'radios.html')
+
+
+@app.get('/admin/songs')
+def songs_page():
+    return send_from_directory(PAGES, 'songs.html')
+
+
+def short_name(name):
+    return name.replace(' - Live Radio', '')
 
 
 @app.get('/api/radios')
 def radios():
-    return jsonify([{'id': id, 'name': name.replace(' - Live Radio', '')} for id, name in get_radios().items()])
+    """Public, so only what's on the overview page."""
+    names = get_radios()
+    playlists = {p.name: p for p in db.query(Playlist).options(joinedload(Playlist.last_song)).filter(Playlist.name.in_(names.values()))}
+    result = []
+    for id, name in names.items():
+        playlist = playlists.get(name)
+        song = playlist and playlist.last_song
+        result.append({
+            'id': id,
+            'name': short_name(name),
+            'playlist_url': f'https://open.spotify.com/playlist/{playlist.spotify_id}' if playlist else None,
+            'updated_at': playlist.updated_at.astimezone().isoformat() if playlist and playlist.updated_at else None,
+            'last_song': {'title': song.title, 'artist': song.artist} if song else None,
+        })
+    return jsonify(result)
 
 
-@app.get('/api/plays')
+@app.get('/admin/api/radios/available')
+def available_radios():
+    """Radios that can be added with one tap: the known ones and those that were removed before."""
+    names = {**KNOWN_RADIOS, **dict(db.query(Station.id, Station.name).all())}
+    enabled = get_radios()
+    options = [{'id': id, 'name': short_name(name)} for id, name in names.items() if id not in enabled and name not in enabled.values()]
+    return jsonify(sorted(options, key=lambda option: option['name'].lower()))
+
+
+def look_up_radio(identifier):
+    """The name of a radio on OnlineRadioBox, or None if it has no list of played songs."""
+    country, radio = identifier.split('.')
+    url = f'https://onlineradiobox.com/{country}/{radio}/playlist/'
+    try:
+        response = requests.get(url, timeout=10)
+    except requests.ConnectionError:
+        response = requests.get(url, timeout=10)
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, 'html.parser')
+    title = soup.find('meta', property='og:title')
+    if soup.find('table', attrs={'class': 'tablelist-schedule'}) is None or not title:
+        return None
+    return title['content'].strip() or None
+
+
+@app.post('/admin/api/radios')
+def add_radio():
+    text = str(request.get_json().get('radio') or '').strip().lower()
+    match = re.search(r'onlineradiobox\.com/([a-z]{2})/([a-z0-9_-]+)', text) or re.fullmatch(r'([a-z]{2})\.([a-z0-9_-]+)', text)
+    if match is None:
+        return problem("That isn't an OnlineRadioBox link. It should look like https://onlineradiobox.com/be/joe/")
+    identifier = '.'.join(match.groups())
+
+    station = db.get(Station, identifier)
+    if station is None:
+        name = KNOWN_RADIOS.get(identifier)
+        if name is None:
+            try:
+                found = look_up_radio(identifier)
+            except requests.RequestException:
+                return problem("Couldn't reach OnlineRadioBox. Try again in a moment.", 503)
+            if found is None:
+                return problem("OnlineRadioBox has no list of played songs for this radio.")
+            name = f'{found} - Live Radio'
+        if db.query(Station).filter_by(name=name).first():
+            return problem(f"There already is a radio called {short_name(name)}.", 409)
+        station = Station(id=identifier, name=name)
+        db.add(station)
+    station.enabled = True
+    name = short_name(station.name)
+    db.commit()
+    logging.info(f"Radio {identifier} enabled")
+    return jsonify(name=name)
+
+
+@app.post('/admin/api/radios/<identifier>/remove')
+def remove_radio(identifier):
+    station = db.get(Station, identifier)
+    if station is None:
+        return problem("Unknown radio.", 404)
+    station.enabled = False
+    db.commit()
+    logging.info(f"Radio {identifier} disabled")
+    return jsonify(ok=True)
+
+
+@app.get('/admin/api/plays')
 def plays():
     radio = request.args.get('radio')
     if radio not in get_radios():
@@ -211,7 +320,7 @@ def change_match(song, new_id):
     song.spotify_id = new_id
 
 
-@app.post('/api/songs/<int:song_id>/match')
+@app.post('/admin/api/songs/<int:song_id>/match')
 def set_match(song_id):
     data = request.get_json()
     song = db.get(Song, song_id)
@@ -262,7 +371,7 @@ def set_match(song_id):
     return jsonify(replaced=replaced, warning=warning)
 
 
-@app.post('/api/songs/<int:song_id>/forget')
+@app.post('/admin/api/songs/<int:song_id>/forget')
 def forget_match(song_id):
     song = db.get(Song, song_id)
     if song is None:

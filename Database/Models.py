@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, DateTime
+from sqlalchemy import create_engine, Boolean, Column, Integer, String, ForeignKey, DateTime
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from Database.Database import Base
 
@@ -20,6 +20,10 @@ class Playlist(Base):
     name = Column(String, nullable=False)
     spotify_id = Column(String, nullable=True)
     song_count = Column(Integer, nullable=False, default=0) # have an estimation of the number of songs in the playlist, to prevent spamming the spotify api
+    updated_at = Column(DateTime, nullable=True) # when the last song was added
+    last_song_id = Column(Integer, ForeignKey('song.id'), nullable=True)
+
+    last_song = relationship('Song')
 
     def __str__(self):
         return self.name
@@ -65,3 +69,11 @@ class RejectedMatch(Base):
 
     song_id = Column(Integer, ForeignKey('song.id'), primary_key=True)
     spotify_id = Column(String, primary_key=True)
+
+class Station(Base):
+    """A radio that has a playlist. The id is the OnlineRadioBox identifier, which is also the name of the Radio."""
+    __tablename__ = 'station'
+
+    id = Column(String, primary_key=True)
+    name = Column(String, nullable=False, unique=True) # the name of the playlist
+    enabled = Column(Boolean, nullable=False, default=True)

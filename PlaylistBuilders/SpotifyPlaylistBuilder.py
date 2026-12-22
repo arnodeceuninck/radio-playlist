@@ -4,6 +4,7 @@ import spotipy
 import spotipy.util
 import logging
 from collections import deque
+from datetime import datetime
 from threading import Lock
 from spotipy.oauth2 import SpotifyClientCredentials, SpotifyOAuth
 from difflib import SequenceMatcher
@@ -103,6 +104,8 @@ class SpotifyPlaylistBuilder:
 
         radio_song.spotify_id = track_id
         self.playlist.song_count += 1
+        self.playlist.updated_at = datetime.now()
+        self.playlist.last_song_id = song.id
         session.commit()
 
         self.remove_oldest_songs_if_needed()
