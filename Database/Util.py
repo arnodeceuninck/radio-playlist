@@ -27,7 +27,7 @@ def save_track(track, db=session):
         id=track['id'],
         name=track['name'],
         artist=', '.join(artist['name'] for artist in track['artists']),
-        image_url=images[-1]['url'] if images else None, # the last one is the smallest
+        image_url=images[min(1, len(images) - 1)]['url'] if images else None, # from large to small, so this is the medium one
     ))
 
 def get_rejected_ids(song, db=session):

@@ -3,40 +3,54 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>Live radio on Spotify</title>
-<meta name="description" content="Spotify playlists that follow what's playing on the radio.">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📻</text></svg>">
+<title>Belgian radio on Spotify</title>
+<meta name="description" content="Spotify playlists that follow what Belgian radio stations are playing.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%231b4a3d'/%3E%3Cpath d='M5 20h22M9 20v-5M13 20v-8M23 20v-5M27 20v-3' stroke='%23edf1e4' stroke-width='2'/%3E%3Cpath d='M18 7v18' stroke='%23f0da74' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="preload" href="/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
+<script>try { document.documentElement.dataset.theme = localStorage.theme || ''; } catch {}</script>
 </head>
 <body>
-<header>
-  <h1>Live radio on Spotify</h1>
-  <p class="lead">These playlists follow what's playing on the radio. The most recently played song is at the end.</p>
-</header>
-<main>
+<header class="band"><div class="wrap">
+  <span></span><button class="theme" id="theme" type="button">Dark mode</button>
+  <h1>Belgian radio on Spotify</h1>
+  <p>Each station has a playlist that fills up with the songs it plays. The newest song is at the bottom.</p>
+</div></header>
+<main class="wrap">
   <p class="note" id="warning" role="status" hidden></p>
-  <ul id="list" class="radios"><li class="empty">Loading…</li></ul>
-  <footer><a href="/admin/">Manage</a></footer>
+  <ul id="running" aria-label="Running stations"><li class="empty">Loading the stations…</li></ul>
+  <section id="off-part" hidden>
+    <h2>No longer updated</h2>
+    <p>These playlists still play, but get no new songs.</p>
+    <ul id="off" class="off"></ul>
+  </section>
 </main>
+<footer class="wrap"><a href="/admin/">Manage stations</a></footer>
 <script src="/common.js"></script>
 <script>
-function row(r) {
-  const body = el('div', 'body', el('h2', '', r.name), updated(r));
-  if (r.last_song) body.append(el('div', 'last', `Last song: ${r.last_song.title} – ${r.last_song.artist || 'unknown artist'}`));
-  const item = el('li', '', body);
-  if (r.playlist_url) {
-    const link = el('a', 'button', 'Open playlist'); link.href = r.playlist_url; link.target = '_blank'; link.rel = 'noopener';
-    link.setAttribute('aria-label', `Open the ${r.name} playlist on Spotify`);
-    item.append(link);
-  }
-  return item;
+const BEHIND = 3 * 3600 * 1000;
+
+function station(r) {
+  let cover = el('span', 'cover');
+  if (r.last_song?.image) { cover = el('img', 'cover'); cover.src = r.last_song.image; cover.alt = ''; }
+  const about = el('div', 'about', el('div', '', el('h2', '', r.name), updated(r)));
+  about.append(r.last_song ? el('p', 'song', el('span', 'when', 'Last song: '), r.last_song.title, el('br'), el('span', 'when', r.last_song.artist || '')) : el('p', 'song'));
+  if (r.playlist_url) about.append(playlistLink(r, 'Open playlist', 'open'));
+  return el('li', 'station', cover, about);
 }
+
+function offRow(r) {
+  const day = new Date(r.updated_at).toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'});
+  return el('li', '', playlistLink(r, r.name), el('span', 'when', `Last song on ${day}`));
+}
+
 async function load() {
   try {
-    const radios = await api('/api/radios');
-    $('list').replaceChildren(...(radios.length ? radios.map(row) : [el('li', 'empty', 'No radios are running right now.')]));
-    $('warning').hidden = true;
+    const radios = await api('/api/radios'), running = radios.filter(r => r.running), off = radios.filter(r => !r.running);
+    $('running').replaceChildren(...(running.length ? running.map(station) : [el('li', 'empty', 'No stations are running right now.')]));
+    $('off').replaceChildren(...off.map(offRow)); $('off-part').hidden = !off.length;
+    const known = running.filter(r => r.updated_at), behind = known.length && known.every(r => Date.now() - new Date(r.updated_at) > BEHIND);
+    $('warning').textContent = 'Updates are paused right now, so the newest songs are missing. The playlists still play.'; $('warning').hidden = !behind;
   } catch (e) { $('warning').textContent = e.message; $('warning').hidden = false; }
 }
 load();

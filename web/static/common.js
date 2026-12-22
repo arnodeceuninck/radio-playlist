@@ -25,13 +25,31 @@ function toast(text) {
 const ago = iso => {
   const min = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
   if (min < 1) return 'just now';
-  const [n, unit] = min < 60 ? [min, 'minute'] : min < 1440 ? [Math.floor(min / 60), 'hour'] : [Math.floor(min / 1440), 'day'];
+  const [n, unit] = min < 60 ? [min, 'minute'] : min < 1440 ? [Math.floor(min / 60), 'hour'] : min < 1440 * 60 ? [Math.floor(min / 1440), 'day'] : [Math.floor(min / 1440 / 30.4), 'month'];
   return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
 };
 
-function updated(radio) {
-  if (!radio.updated_at) return el('div', 'label', radio.playlist_url ? 'Not updated yet' : 'The playlist appears after the first song');
-  const time = el('time', 'label', `Updated ${ago(radio.updated_at)}`);
+const updated = radio => {
+  if (!radio.updated_at) return el('div', 'when', 'Gets its playlist with the first song');
+  const time = el('time', 'when', `Updated ${ago(radio.updated_at)}`);
   time.dateTime = radio.updated_at; time.title = new Date(radio.updated_at).toLocaleString('en-GB');
   return time;
+};
+
+function playlistLink(radio, text, cls) {
+  const link = el('a', cls, text); link.href = radio.playlist_url; link.target = '_blank'; link.rel = 'noopener';
+  if (text !== radio.name) link.setAttribute('aria-label', `${text}: ${radio.name}`);
+  return link;
+}
+
+{ // Follows the device until you choose
+  const root = document.documentElement, system = matchMedia('(prefers-color-scheme: dark)');
+  const dark = () => root.dataset.theme ? root.dataset.theme === 'dark' : system.matches;
+  const show = () => $('theme').textContent = dark() ? 'Light mode' : 'Dark mode';
+  $('theme').onclick = () => {
+    root.dataset.theme = dark() ? 'light' : 'dark';
+    try { localStorage.theme = root.dataset.theme; } catch {}
+    show();
+  };
+  system.addEventListener('change', show); show();
 }

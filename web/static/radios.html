@@ -3,86 +3,90 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>Radios</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📻</text></svg>">
+<title>Manage stations</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%231b4a3d'/%3E%3Cpath d='M5 20h22M9 20v-5M13 20v-8M23 20v-5M27 20v-3' stroke='%23edf1e4' stroke-width='2'/%3E%3Cpath d='M18 7v18' stroke='%23f0da74' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="preload" href="/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
+<script>try { document.documentElement.dataset.theme = localStorage.theme || ''; } catch {}</script>
 </head>
-<body>
-<header>
-  <nav aria-label="Admin"><a href="/admin/" aria-current=page>Radios</a><a href="/admin/songs">Songs</a><a href="/">Public page</a></nav>
+<body class="admin">
+<header class="band"><div class="wrap">
+  <nav aria-label="Admin"><a href="/admin/" aria-current=page>Radios</a><a href="/admin/songs">Songs</a><a href="/">Public page</a></nav><button class="theme" id="theme" type="button">Dark mode</button>
   <h1>Radios</h1>
-  <p class="lead">Changes are picked up the next time all radios have been checked, usually within a few minutes.</p>
-</header>
-<main>
+  <p>Changes start with the next round of checks, usually within a few minutes.</p>
+</div></header>
+<main class="wrap">
   <p class="note" id="warning" role="alert" hidden></p>
-  <ul id="list" class="radios"><li class="empty">Loading…</li></ul>
-  <section class="panel">
-    <h2>Add a radio</h2>
-    <form id="known">
-      <label>Choose one <select id="options" required></select></label>
-      <button class="main">Add</button>
-    </form>
-    <form id="other">
-      <label>Or paste its link from <a href="https://onlineradiobox.com/be/" target="_blank" rel="noopener">OnlineRadioBox</a>
-        <input type="text" id="url" inputmode="url" autocomplete="off" placeholder="https://onlineradiobox.com/be/joe/" required></label>
-      <button class="main">Add</button>
-    </form>
-    <p class="error" id="error" role="alert" hidden></p>
-    <p class="label">All radios share one Spotify limit, so each extra one makes the others update a little slower.</p>
+  <section><h2>Running</h2><ul id="running" class="manage"><li class="empty">Loading…</li></ul></section>
+  <section id="off-part" hidden>
+    <h2>Turned off</h2>
+    <p>Their playlists still exist, but get no new songs. Turning one on continues the same playlist.</p>
+    <ul id="off" class="manage"></ul>
+  </section>
+  <section>
+    <h2>Add another radio</h2>
+    <p>All radios share one Spotify limit, so each extra one makes the others update a little slower.</p>
+    <div class="add">
+      <form id="known">
+        <label>Choose a radio <select id="options" required></select></label>
+        <button class="do main">Add</button>
+      </form>
+      <form id="other">
+        <label>Or paste its link from <a href="https://onlineradiobox.com/be/" target="_blank" rel="noopener">OnlineRadioBox</a>
+          <input type="text" id="url" inputmode="url" autocomplete="off" placeholder="https://onlineradiobox.com/be/joe/" required></label>
+        <button class="do main">Add</button>
+      </form>
+      <p class="error" id="error" role="alert" hidden></p>
+    </div>
   </section>
 </main>
-
-<dialog id="confirm" aria-labelledby="confirm-title">
-  <h2 id="confirm-title"></h2>
-  <p>The playlist stays on Spotify, but gets no new songs. You can add the radio again later and it'll use the same playlist.</p>
-  <div class="actions"><button class="main" id="remove">Remove</button><button id="cancel">Cancel</button></div>
-</dialog>
+<footer></footer>
 <div id="toast" role="status" hidden></div>
 <script src="/common.js"></script>
 <script>
-let removing = null;
+async function change(button, path, body, done) {
+  button.disabled = true;
+  try { const data = await api(path, body); toast(done(data)); }
+  catch (e) { toast(e.message); }
+  await load();
+}
 
 function row(r) {
   const links = el('div', 'links');
-  if (r.playlist_url) {
-    const playlist = el('a', '', 'Open playlist'); playlist.href = r.playlist_url; playlist.target = '_blank'; playlist.rel = 'noopener';
-    links.append(playlist);
+  if (r.playlist_url) links.append(playlistLink(r, 'Open playlist'));
+  if (r.running) {
+    const songs = el('a', '', 'Fix songs'); songs.href = `/admin/songs?radio=${encodeURIComponent(r.id)}`; links.append(songs);
   }
-  const songs = el('a', '', 'Fix songs'); songs.href = `/admin/songs?radio=${encodeURIComponent(r.id)}`; links.append(songs);
-  const remove = el('button', '', 'Remove'); remove.setAttribute('aria-label', `Remove ${r.name}`);
-  remove.onclick = () => { removing = r; $('confirm-title').textContent = `Remove ${r.name}?`; $('confirm').showModal(); };
-  return el('li', '', el('div', 'body', el('h2', '', r.name), updated(r), links), remove);
+  const button = el('button', 'do', r.running ? 'Turn off' : 'Turn on'); button.setAttribute('aria-label', `${button.textContent} ${r.name}`);
+  button.onclick = () => r.running
+    ? change(button, `/admin/api/radios/${encodeURIComponent(r.id)}/off`, {}, () => `${r.name} is turned off.`)
+    : change(button, '/admin/api/radios', {radio: r.id}, () => `${r.name} is turned on.`);
+  return el('li', '', el('div', 'body', el('h3', '', r.name), updated(r), links), button);
 }
 
 async function load() {
   try {
     const [radios, options] = await Promise.all([api('/api/radios'), api('/admin/api/radios/available')]);
-    $('list').replaceChildren(...(radios.length ? radios.map(row) : [el('li', 'empty', 'No radios are running. Add one below.')]));
-    const none = new Option('Pick a radio', '');
-    $('options').replaceChildren(none, ...options.map(o => new Option(o.name, o.id)));
+    const running = radios.filter(r => r.running), off = radios.filter(r => !r.running);
+    $('running').replaceChildren(...(running.length ? running.map(row) : [el('li', 'empty', 'Nothing is running. Turn a radio on or add one below.')]));
+    $('off').replaceChildren(...off.map(row)); $('off-part').hidden = !off.length;
+    $('options').replaceChildren(new Option('Pick one', ''), ...options.map(o => new Option(o.name, o.id)));
+    $('known').hidden = !options.length;
     $('warning').hidden = true;
   } catch (e) { $('warning').textContent = e.message; $('warning').hidden = false; }
 }
 
 async function add(radio, form) {
-  const buttons = document.querySelectorAll('.panel button'); buttons.forEach(b => b.disabled = true); $('error').hidden = true;
+  const buttons = document.querySelectorAll('.add button'); buttons.forEach(b => b.disabled = true); $('error').hidden = true;
   try {
     const {name} = await api('/admin/api/radios', {radio});
-    form.reset(); toast(`${name} added.`); await load();
+    form.reset(); toast(`${name} is added.`); await load();
   } catch (e) { $('error').textContent = e.message; $('error').hidden = false; }
   finally { buttons.forEach(b => b.disabled = false); }
 }
 
 $('known').onsubmit = e => { e.preventDefault(); add($('options').value, e.target); };
 $('other').onsubmit = e => { e.preventDefault(); add($('url').value, e.target); };
-$('cancel').onclick = () => $('confirm').close();
-$('remove').onclick = async () => {
-  $('confirm').close();
-  try { await api(`/admin/api/radios/${encodeURIComponent(removing.id)}/remove`, {}); toast(`${removing.name} removed.`); }
-  catch (e) { toast(e.message); }
-  await load();
-};
 load();
 </script>
 </body>

@@ -3,15 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>Songs</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📻</text></svg>">
+<title>Fix songs</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%231b4a3d'/%3E%3Cpath d='M5 20h22M9 20v-5M13 20v-8M23 20v-5M27 20v-3' stroke='%23edf1e4' stroke-width='2'/%3E%3Cpath d='M18 7v18' stroke='%23f0da74' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="preload" href="/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
+<script>try { document.documentElement.dataset.theme = localStorage.theme || ''; } catch {}</script>
 </head>
-<body>
-<header>
-  <nav aria-label="Admin"><a href="/admin/">Radios</a><a href="/admin/songs" aria-current=page>Songs</a><a href="/">Public page</a></nav>
-  <div class="top"><h1>Songs</h1><button id="refresh">Refresh</button></div>
+<body class="admin">
+<header class="band"><div class="wrap">
+  <nav aria-label="Admin"><a href="/admin/">Radios</a><a href="/admin/songs" aria-current=page>Songs</a><a href="/">Public page</a></nav><button class="theme" id="theme" type="button">Dark mode</button>
+  <h1>Songs</h1>
+  <p>What the radio played, and the Spotify song that was picked for it.</p>
+</div></header>
+<main class="wrap">
   <div class="bar">
     <select id="radio" aria-label="Radio station"></select>
     <select id="filter" aria-label="Which songs to show">
@@ -21,12 +25,11 @@
     </select>
     <input id="search" type="search" placeholder="Search title or artist" aria-label="Search title or artist">
   </div>
-</header>
-<main>
   <p class="note" id="warning" role="status" hidden></p>
-  <p class="label"><span id="count" role="status"></span> <a id="open" target="_blank" rel="noopener" hidden>Open playlist in Spotify</a></p>
-  <ul id="list"></ul>
+  <p class="label count"><button class="do" id="refresh">Refresh</button> <span id="count" role="status"></span> <a id="open" target="_blank" rel="noopener" hidden>Open playlist</a></p>
+  <ul id="list" class="songs"></ul>
 </main>
+<footer></footer>
 
 <dialog id="edit" aria-labelledby="edit-title">
   <h2 id="edit-title"></h2>
@@ -36,16 +39,16 @@
       <input type="text" id="url" inputmode="url" autocomplete="off" placeholder="https://open.spotify.com/track/…" required>
     </label>
     <label class="check"><input type="checkbox" id="replace" checked> Also swap it in the playlist now</label>
-    <div class="actions"><button class="main">Use this song</button><a id="find" target="_blank" rel="noopener" style="align-self:center">Search on Spotify</a></div>
+    <div class="actions"><button class="do main">Use this song</button><a id="find" target="_blank" rel="noopener">Search on Spotify</a></div>
   </form>
   <div id="forget-part">
     <hr>
     <label class="check"><input type="checkbox" id="reject" checked> Don't pick this version again</label>
-    <button id="forget">Look it up again next time</button>
+    <button class="do" id="forget">Look it up again next time</button>
   </div>
   <p class="error" id="error" role="alert" hidden></p>
   <hr>
-  <button id="close">Close</button>
+  <button class="do" id="close">Close</button>
 </dialog>
 <div id="toast" role="status" hidden></div>
 
@@ -67,7 +70,7 @@ function row(p) {
   if (p.track && !p.next) body.append(el('div', 'next', 'Will be looked up again next time'));
   else if (p.track && p.next.id !== p.track.id) body.append(el('div', 'next', `Next time: ${name(p.next)}`));
   if (p.suspicious) body.append(el('span', 'tag', 'Different artist?'));
-  const edit = el('button', '', 'Fix'); edit.setAttribute('aria-label', `Fix ${p.heard.title}`); edit.onclick = () => openEdit(p);
+  const edit = el('button', 'do', 'Fix'); edit.setAttribute('aria-label', `Fix ${p.heard.title}`); edit.onclick = () => openEdit(p);
   const d = p.played_at, time = el('time', '', d.slice(11, 16)); time.dateTime = d; time.title = d.replace('T', ' ').slice(0, 16);
   const day = new Date(d);
   if (day.toDateString() !== new Date().toDateString()) time.append(el('div', 'label', day.toLocaleDateString('en-GB', {day: 'numeric', month: 'short'})));
@@ -128,12 +131,12 @@ $('radio').onchange = () => { try { localStorage.radio = $('radio').value; } cat
 
 (async () => {
   try {
-    const radios = await api('/api/radios');
-    $('radio').append(...radios.map(r => new Option(r.name, r.id)));
+    const running = (await api('/api/radios')).filter(r => r.running);
+    $('radio').append(...running.map(r => new Option(r.name, r.id)));
     let last = new URLSearchParams(location.search).get('radio');
     if (!last) try { last = localStorage.radio; } catch {}
-    if (radios.some(r => r.id === last)) $('radio').value = last;
-    else if (radios.some(r => r.id === 'be.qmusic')) $('radio').value = 'be.qmusic';
+    if (running.some(r => r.id === last)) $('radio').value = last;
+    else if (running.some(r => r.id === 'be.qmusic')) $('radio').value = 'be.qmusic';
     await load();
   } catch (e) { $('warning').textContent = e.message; $('warning').hidden = false; }
 })();

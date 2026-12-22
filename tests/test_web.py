@@ -98,10 +98,10 @@ def test_only_admin_needs_login(client):
         assert client.get(path).status_code == 403
         assert client.get(path, headers={'X-Auth-Secret': 'x' * 32}).status_code == 403
         assert client.get(path, headers=AUTH).status_code in (200, 302)
-    for path in ('/admin/api/songs/1/forget', '/admin/api/radios', '/admin/api/radios/be.qmusic/remove'):
+    for path in ('/admin/api/songs/1/forget', '/admin/api/radios', '/admin/api/radios/be.qmusic/off'):
         assert client.post(path, json={}).status_code == 403
         assert client.post(path, data='{}', headers=AUTH).status_code == 415
-    for path in ('/', '/style.css', '/common.js', '/api/radios', '/health'):
+    for path in ('/', '/style.css', '/common.js', '/archivo.woff2', '/api/radios', '/health'):
         assert client.get(path).status_code == 200
     # Other spellings of the path don't get to the admin part either
     for path in ('/Admin/', '/x/../admin/songs', '/admin%2fsongs', '/songs.html', '/static/songs.html'):
@@ -110,12 +110,25 @@ def test_only_admin_needs_login(client):
 
 def test_overview(client):
     session.query(Playlist).update({'updated_at': datetime(2026, 12, 22, 15, 4), 'last_song_id': 2})
+    web.save_track(TRACKS[OTHER], session)
     session.commit()
     mnm, qmusic = client.get('/api/radios').get_json()
     assert (mnm['name'], mnm['playlist_url'], mnm['updated_at']) == ('MNM', None, None)
     assert qmusic['playlist_url'] == 'https://open.spotify.com/playlist/' + 'P' * 22
     assert qmusic['updated_at'].startswith('2026-12-22T15:04:00') and len(qmusic['updated_at']) > 19
-    assert qmusic['last_song'] == {'title': 'Animal', 'artist': 'KATSEYE'}
+    assert qmusic['last_song'] == {'title': 'Animal', 'artist': 'KATSEYE', 'image': None}
+    assert [web.readable(t) for t in ('RUN AWAY WITH ME', 'Animal', 'ABBA', None)] == ['Run Away With Me', 'Animal', 'ABBA', None]
+    # Turned off, but the playlist is still there
+    session.add(Playlist(name='JOE - Live Radio', spotify_id='J' * 22, updated_at=datetime(2026, 9, 6)))
+    session.add(Playlist(name='TST - Live', spotify_id='T' * 22))
+    session.commit()
+    radios = client.get('/api/radios').get_json()
+    assert [(r['name'], r['running']) for r in radios] == [('MNM', True), ('Qmusic', True), ('JOE', False)]
+    assert radios[2]['playlist_url'].endswith('J' * 22)
+    available = [r['id'] for r in client.get('/admin/api/radios/available', headers=AUTH).get_json()]
+    assert 'be.joe' not in available and 'be.r1' in available
+    client.post('/admin/api/radios', headers=AUTH, json={'radio': 'be.joe'})
+    assert client.get('/api/radios').get_json()[0]['running']
 
 
 def names(client):
@@ -128,7 +141,7 @@ def test_add_and_remove_radios(client, monkeypatch):
 
     monkeypatch.setattr(web, 'look_up_radio', lambda id: {'nl.radio538': 'Radio 538', 'be.other': 'MNM'}.get(id))
     assert names(client) == ['MNM', 'Qmusic']
-    assert post('/be.mnm/remove').status_code == 200
+    assert post('/be.mnm/off').status_code == 200
     assert names(client) == ['Qmusic']
     assert 'be.mnm' in [r['id'] for r in client.get('/admin/api/radios/available', headers=AUTH).get_json()]
     assert post('', radio='be.mnm').get_json() == {'name': 'MNM'}
@@ -138,7 +151,7 @@ def test_add_and_remove_radios(client, monkeypatch):
     assert post('', radio='be.other').status_code == 409
     for bad in ('be.nothere', '', 'hello', None, 'https://example.com/be/joe', 'be.../x'):
         assert post('', radio=bad).status_code == 400
-    assert post('/be.unknown/remove').status_code == 404
+    assert post('/be.unknown/off').status_code == 404
 
 
 def test_builder_follows_the_radios(api, monkeypatch):
@@ -157,7 +170,7 @@ def test_builder_follows_the_radios(api, monkeypatch):
     builder.poll()
     assert polled == ['MNM - Live Radio', 'Qmusic - Live Radio']
     client, polled[:] = web.app.test_client(), []
-    client.post('/admin/api/radios/be.mnm/remove', headers=AUTH, json={})
+    client.post('/admin/api/radios/be.mnm/off', headers=AUTH, json={})
     client.post('/admin/api/radios', headers=AUTH, json={'radio': 'be.joe'})
     builder.poll()
     assert polled == ['JOE - Live Radio', 'Qmusic - Live Radio']

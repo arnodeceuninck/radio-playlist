@@ -59,7 +59,8 @@ def check_access():
 
 @app.after_request
 def set_headers(response):
-    response.headers['Cache-Control'] = 'no-store'
+    if not (response.cache_control.public and response.status_code == 200):
+        response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Frame-Options'] = 'DENY'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
@@ -122,9 +123,12 @@ def overview_page():
     return send_from_directory(PAGES, 'overview.html')
 
 
-@app.get('/<any("style.css", "common.js"):name>')
+@app.get('/<any("style.css", "common.js", "archivo.woff2"):name>')
 def shared_file(name):
-    return send_from_directory(PAGES, name)
+    response = send_from_directory(PAGES, name)
+    if name.endswith('.woff2'):
+        response.headers['Cache-Control'] = 'public, max-age=31536000'
+    return response
 
 
 @app.get('/admin')
@@ -146,31 +150,64 @@ def short_name(name):
     return name.replace(' - Live Radio', '')
 
 
+def last_track_id(playlist):
+    return playlist.last_song.spotify_id if playlist and playlist.last_song else None
+
+
+def readable(text):
+    """Some radios send everything in capitals. Short names stay as they are, since they can be meant like that."""
+    if text and text.isupper():
+        return ' '.join(word if len(word) < 5 and len(text) < 5 else word.capitalize() for word in text.split(' '))
+    return text
+
+
+def radio_json(id, name, running, playlist, tracks):
+    song = playlist and playlist.last_song
+    track = tracks.get(last_track_id(playlist))
+    return {
+        'id': id,
+        'name': short_name(name),
+        'running': running,
+        'playlist_url': f'https://open.spotify.com/playlist/{playlist.spotify_id}' if playlist else None,
+        'updated_at': playlist.updated_at.astimezone().isoformat() if playlist and playlist.updated_at else None,
+        'last_song': {
+            'title': track.name if track else readable(song.title),
+            'artist': (track and track.artist) or readable(song.artist),
+            'image': track.image_url if track else None,
+        } if song else None,
+    }
+
+
 @app.get('/api/radios')
 def radios():
-    """Public, so only what's on the overview page."""
-    names = get_radios()
-    playlists = {p.name: p for p in db.query(Playlist).options(joinedload(Playlist.last_song)).filter(Playlist.name.in_(names.values()))}
-    result = []
-    for id, name in names.items():
-        playlist = playlists.get(name)
-        song = playlist and playlist.last_song
-        result.append({
-            'id': id,
-            'name': short_name(name),
-            'playlist_url': f'https://open.spotify.com/playlist/{playlist.spotify_id}' if playlist else None,
-            'updated_at': playlist.updated_at.astimezone().isoformat() if playlist and playlist.updated_at else None,
-            'last_song': {'title': song.title, 'artist': song.artist} if song else None,
-        })
-    return jsonify(result)
+    """The running radios, and those that were turned off but still have a playlist. Public."""
+    running = get_radios()
+    playlists = {p.name: p for p in db.query(Playlist).options(joinedload(Playlist.last_song))}
+    others = {**KNOWN_RADIOS, **dict(db.query(Station.id, Station.name).all())}
+    off = {
+        id: name for id, name in others.items()
+        if id not in running and name not in running.values() and name in playlists and playlists[name].updated_at
+    }
+    off = dict(sorted(off.items(), key=lambda item: playlists[item[1]].updated_at, reverse=True))
+
+    ids = [i for i in (last_track_id(playlists.get(name)) for name in [*running.values(), *off.values()]) if i]
+    tracks = {track.id: track for track in db.query(SpotifyTrack).filter(SpotifyTrack.id.in_(ids))}
+    missing = [i for i in ids if i not in tracks]
+    if missing:
+        load_names(missing)
+    return jsonify(
+        [radio_json(id, name, True, playlists.get(name), tracks) for id, name in running.items()]
+        + [radio_json(id, name, False, playlists[name], tracks) for id, name in off.items()]
+    )
 
 
 @app.get('/admin/api/radios/available')
 def available_radios():
-    """Radios that can be added with one tap: the known ones and those that were removed before."""
+    """Known radios that don't have a playlist yet"""
     names = {**KNOWN_RADIOS, **dict(db.query(Station.id, Station.name).all())}
     enabled = get_radios()
-    options = [{'id': id, 'name': short_name(name)} for id, name in names.items() if id not in enabled and name not in enabled.values()]
+    used = {name for (name,) in db.query(Playlist.name).filter(Playlist.updated_at.isnot(None))} | set(enabled.values())
+    options = [{'id': id, 'name': short_name(name)} for id, name in names.items() if name not in used]
     return jsonify(sorted(options, key=lambda option: option['name'].lower()))
 
 
@@ -222,8 +259,8 @@ def add_radio():
     return jsonify(name=name)
 
 
-@app.post('/admin/api/radios/<identifier>/remove')
-def remove_radio(identifier):
+@app.post('/admin/api/radios/<identifier>/off')
+def turn_off_radio(identifier):
     station = db.get(Station, identifier)
     if station is None:
         return problem("Unknown radio.", 404)
