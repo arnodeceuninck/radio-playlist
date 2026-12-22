@@ -23,9 +23,9 @@ function toast(text) {
 }
 
 const ago = iso => {
-  const min = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000));
+  const min = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
   if (min < 1) return 'just now';
-  const [n, unit] = min < 60 ? [min, 'minute'] : min < 1440 ? [Math.round(min / 60), 'hour'] : [Math.round(min / 1440), 'day'];
+  const [n, unit] = min < 60 ? [min, 'minute'] : min < 1440 ? [Math.floor(min / 60), 'hour'] : [Math.floor(min / 1440), 'day'];
   return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
 };
 
