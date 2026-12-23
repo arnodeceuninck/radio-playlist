@@ -135,6 +135,27 @@ def names(client):
     return [radio['name'] for radio in client.get('/api/radios').get_json()]
 
 
+def test_overview_starts_with_the_stations(client, monkeypatch):
+    song = session.get(Song, 2)
+    song.spotify_id, song.title = None, '</script><b>'
+    session.query(Playlist).one().last_song_id = 2
+    session.commit()
+    page = client.get('/').text
+    assert 'const START = [' in page and '<!-- stations -->' not in page
+    assert '</script><b>' not in page and 'rel="preload" as="image"' not in page
+
+    song.spotify_id = OTHER
+    web.save_track({**TRACKS[OTHER], 'album': {'images': [{'url': 'https://covers.test/a"b'}]}}, session)
+    session.commit()
+    assert '<link rel="preload" as="image" href="https://covers.test/a&#34;b">' in client.get('/').text
+
+    def broken():
+        raise RuntimeError
+    monkeypatch.setattr(web, 'list_radios', broken)
+    page = client.get('/')
+    assert page.status_code == 200 and 'START = [' not in page.text
+
+
 def test_add_and_remove_radios(client, monkeypatch):
     def post(path, **data):
         return client.post('/admin/api/radios' + path, headers=AUTH, json=data)

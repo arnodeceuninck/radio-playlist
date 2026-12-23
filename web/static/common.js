@@ -17,6 +17,22 @@ async function api(path, body) {
   return data;
 }
 
+// Two colours each, for as long as there is no cover
+const COLOURS = [['#c2452d', '#f2b84b'], ['#2d4fc2', '#e9a0c4'], ['#f5a623', '#4a1d6b'], ['#7fae8c', '#32241c'], ['#e8c9b0', '#b3264a'], ['#1f7a8c', '#f4d35e'], ['#8c4a6b', '#f0a58f'], ['#3b2f63', '#6fc2b4']];
+
+function cover(image, song, lazy) {
+  let n = 0;
+  for (const c of song) n = (n * 31 + c.codePointAt(0)) >>> 0;
+  const [back, dot] = COLOURS[n % COLOURS.length], box = el('span', 'cover');
+  box.style.background = `radial-gradient(circle at ${30 + (n >>> 4) % 4 * 12}% 60%, ${dot} 37.5%, ${back} 38.5%)`;
+  if (image) {
+    const img = el('img'); img.alt = ''; if (lazy) img.loading = 'lazy';
+    img.onload = () => img.classList.add('loaded'); img.onerror = () => img.remove();
+    img.src = image; box.append(img);
+  }
+  return box;
+}
+
 function toast(text) {
   $('toast').textContent = text; $('toast').hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => $('toast').hidden = true, 6000);

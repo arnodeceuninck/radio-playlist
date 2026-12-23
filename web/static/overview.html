@@ -8,6 +8,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%231b4a3d'/%3E%3Cpath d='M5 20h22M9 20v-5M13 20v-8M23 20v-5M27 20v-3' stroke='%23edf1e4' stroke-width='2'/%3E%3Cpath d='M18 7v18' stroke='%23f0da74' stroke-width='3'/%3E%3C/svg%3E">
 <link rel="preload" href="/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
+<!-- stations -->
 <script>try { document.documentElement.dataset.theme = localStorage.theme || ''; } catch {}</script>
 </head>
 <body>
@@ -30,13 +31,20 @@
 <script>
 const BEHIND = 3 * 3600 * 1000;
 
+const covers = {};
+
+// The list is rebuilt every minute, but a cover stays until there's another song
+function stationCover(r) {
+  const s = r.last_song, song = s ? `${s.title} ${s.artist}` : r.name, key = `${song} ${s?.image}`;
+  if (covers[r.id]?.key !== key) covers[r.id] = {key, view: cover(s?.image, song)};
+  return covers[r.id].view;
+}
+
 function station(r) {
-  let cover = el('span', 'cover');
-  if (r.last_song?.image) { cover = el('img', 'cover'); cover.src = r.last_song.image; cover.alt = ''; }
   const about = el('div', 'about', el('div', '', el('h2', '', r.name), updated(r)));
   about.append(r.last_song ? el('p', 'song', el('span', 'when', 'Last song: '), r.last_song.title, el('br'), el('span', 'when', r.last_song.artist || '')) : el('p', 'song'));
   if (r.playlist_url) about.append(playlistLink(r, 'Open playlist', 'open'));
-  return el('li', 'station', cover, about);
+  return el('li', 'station', stationCover(r), about);
 }
 
 function offRow(r) {
@@ -44,16 +52,20 @@ function offRow(r) {
   return el('li', '', playlistLink(r, r.name), el('span', 'when', `Last song on ${day}`));
 }
 
-async function load() {
+async function load(known) {
   try {
-    const radios = await api('/api/radios'), running = radios.filter(r => r.running), off = radios.filter(r => !r.running);
-    $('running').replaceChildren(...(running.length ? running.map(station) : [el('li', 'empty', 'No stations are running right now.')]));
-    $('off').replaceChildren(...off.map(offRow)); $('off-part').hidden = !off.length;
-    const known = running.filter(r => r.updated_at), behind = known.length && known.every(r => Date.now() - new Date(r.updated_at) > BEHIND);
-    $('warning').textContent = 'Updates are paused right now, so the newest songs are missing. The playlists still play.'; $('warning').hidden = !behind;
+    show(known || await api('/api/radios'));
   } catch (e) { $('warning').textContent = e.message; $('warning').hidden = false; }
 }
-load();
+
+function show(radios) {
+  const running = radios.filter(r => r.running), off = radios.filter(r => !r.running);
+  $('running').replaceChildren(...(running.length ? running.map(station) : [el('li', 'empty', 'No stations are running right now.')]));
+  $('off').replaceChildren(...off.map(offRow)); $('off-part').hidden = !off.length;
+  const known = running.filter(r => r.updated_at), behind = known.length && known.every(r => Date.now() - new Date(r.updated_at) > BEHIND);
+  $('warning').textContent = 'Updates are paused right now, so the newest songs are missing. The playlists still play.'; $('warning').hidden = !behind;
+}
+load(typeof START === 'undefined' ? null : START);
 setInterval(() => document.hidden || load(), 60000);
 </script>
 </body>

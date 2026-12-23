@@ -4,6 +4,7 @@ There is no login in here. A proxy has to handle that and pass WEB_AUTH_SECRET a
 request to /admin, see docker-compose.web.yml.
 """
 import hmac
+import json
 import logging
 import os
 import re
@@ -12,6 +13,7 @@ from threading import Lock, Thread
 
 import requests
 from bs4 import BeautifulSoup
+from markupsafe import escape
 from dotenv import load_dotenv
 from flask import Flask, abort, jsonify, redirect, request, send_from_directory
 from sqlalchemy import create_engine
@@ -120,7 +122,19 @@ def health():
 
 @app.get('/')
 def overview_page():
-    return send_from_directory(PAGES, 'overview.html')
+    """The page with the stations already in it, so that the browser can start on the covers right away."""
+    with open(os.path.join(PAGES, 'overview.html'), encoding='utf-8') as file:
+        page = file.read()
+    try:
+        stations = list_radios()
+    except Exception:
+        logging.exception("Couldn't add the stations to the page, it will ask for them itself")
+        return page
+    images = dict.fromkeys(s['last_song']['image'] for s in stations if s['running'] and s['last_song'] and s['last_song']['image'])
+    start = ''.join(f'<link rel="preload" as="image" href="{escape(image)}">\n' for image in images)
+    # Song titles come from outside, so they can't be allowed to close the script
+    start += f"<script>const START = {json.dumps(stations).replace('<', chr(92) + 'u003c')};</script>\n"
+    return page.replace('<!-- stations -->\n', start)
 
 
 @app.get('/<any("style.css", "common.js", "archivo.woff2"):name>')
@@ -180,7 +194,12 @@ def radio_json(id, name, running, playlist, tracks):
 
 @app.get('/api/radios')
 def radios():
-    """The running radios, and those that were turned off but still have a playlist. Public."""
+    """Public."""
+    return jsonify(list_radios())
+
+
+def list_radios():
+    """The running radios, and those that were turned off but still have a playlist."""
     running = get_radios()
     playlists = {p.name: p for p in db.query(Playlist).options(joinedload(Playlist.last_song))}
     others = {**KNOWN_RADIOS, **dict(db.query(Station.id, Station.name).all())}
@@ -195,7 +214,7 @@ def radios():
     missing = [i for i in ids if i not in tracks]
     if missing:
         load_names(missing)
-    return jsonify(
+    return (
         [radio_json(id, name, True, playlists.get(name), tracks) for id, name in running.items()]
         + [radio_json(id, name, False, playlists[name], tracks) for id, name in off.items()]
     )

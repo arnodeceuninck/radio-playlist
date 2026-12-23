@@ -59,9 +59,7 @@ let plays = [], current = null, loading = 0;
 
 function trackView(t) {
   const link = el('a', '', name(t)); link.href = t.url; link.target = '_blank'; link.rel = 'noopener';
-  let img = el('span', 'none');
-  if (t.image) { img = el('img'); img.src = t.image; img.alt = ''; img.loading = 'lazy'; }
-  return el('div', 'track', img, el('div', '', el('div', 'label', 'On Spotify'), link));
+  return el('div', 'track', cover(t.image, name(t), true), el('div', '', el('div', 'label', 'On Spotify'), link));
 }
 
 function row(p) {
