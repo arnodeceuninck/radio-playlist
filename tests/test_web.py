@@ -156,6 +156,21 @@ def test_overview_starts_with_the_stations(client, monkeypatch):
     assert page.status_code == 200 and 'START = [' not in page.text
 
 
+def test_looks_up_covers_without_visitors(client, monkeypatch):
+    session.query(Playlist).one().last_song_id = 2
+    session.query(web.SpotifyTrack).delete()
+    session.commit()
+    monkeypatch.setattr(web, 'LOOK_FOR_COVERS_S', 3600)
+    web.names_failed.clear()
+    assert web.serve() is web.app
+    for _ in range(50):
+        time.sleep(0.05)
+        session.rollback()
+        if session.get(web.SpotifyTrack, OTHER):
+            break
+    assert session.get(web.SpotifyTrack, OTHER).name == 'Animal'
+
+
 def test_add_and_remove_radios(client, monkeypatch):
     def post(path, **data):
         return client.post('/admin/api/radios' + path, headers=AUTH, json=data)

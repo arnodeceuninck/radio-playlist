@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import time
 from difflib import SequenceMatcher
 from threading import Lock, Thread
 
@@ -28,6 +29,8 @@ from radios import KNOWN_RADIOS, enabled_radios, seed_stations
 from web.spotify import SpotifyClient, SpotifyUnavailable, UnknownTrack, parse_track_id
 
 RECENT_PLAYS = 120
+LOOK_FOR_COVERS_S = 20
+TRY_NAMES_AGAIN_S = 600
 SUSPICIOUS_BELOW = 0.6
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -339,12 +342,12 @@ def plays():
 
 
 names_lock = Lock()
-names_failed = set()
+names_failed = {} # track id: when
 
 
 def load_names(track_ids):
     """Look up names in the background, since it can take a while. Returns whether there's more to come."""
-    track_ids = [i for i in track_ids if i not in names_failed]
+    track_ids = [i for i in track_ids if time.time() - names_failed.get(i, 0) > TRY_NAMES_AGAIN_S]
     if not track_ids:
         return False
     if names_lock.acquire(blocking=False):
@@ -358,7 +361,7 @@ def _load_names(track_ids):
             try:
                 track = spotify.embed_info(track_id)
             except (SpotifyUnavailable, UnknownTrack):
-                names_failed.add(track_id) # until the next restart
+                names_failed[track_id] = time.time()
                 continue
             if db.get(SpotifyTrack, track_id) is None:
                 save_track(track, db)
@@ -368,6 +371,24 @@ def _load_names(track_ids):
     finally:
         db.remove()
         names_lock.release()
+
+
+def watch_covers():
+    """Look up the last song of each station when it's played, instead of when somebody opens the page."""
+    while True:
+        try:
+            list_radios()
+        except Exception:
+            logging.exception("Looking for new covers failed")
+        finally:
+            db.remove()
+        time.sleep(LOOK_FOR_COVERS_S)
+
+
+def serve():
+    """What gunicorn runs: the app, and the lookup of covers next to it."""
+    Thread(target=watch_covers, daemon=True).start()
+    return app
 
 
 def change_match(song, new_id):

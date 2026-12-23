@@ -32,6 +32,7 @@
 const BEHIND = 3 * 3600 * 1000;
 
 const covers = {};
+let hurry = 5;
 
 // The list is rebuilt every minute, but a cover stays until there's another song
 function stationCover(r) {
@@ -62,6 +63,8 @@ function show(radios) {
   const running = radios.filter(r => r.running), off = radios.filter(r => !r.running);
   $('running').replaceChildren(...(running.length ? running.map(station) : [el('li', 'empty', 'No stations are running right now.')]));
   $('off').replaceChildren(...off.map(offRow)); $('off-part').hidden = !off.length;
+  // The cover of a song that just started can still be on its way
+  if (running.some(r => r.last_song && !r.last_song.image) && hurry-- > 0) setTimeout(load, 4000);
   const known = running.filter(r => r.updated_at), behind = known.length && known.every(r => Date.now() - new Date(r.updated_at) > BEHIND);
   $('warning').textContent = 'Updates are paused right now, so the newest songs are missing. The playlists still play.'; $('warning').hidden = !behind;
 }
